@@ -498,6 +498,13 @@
       "when": 1789743600000,
       "tag": "0070_allow_appointmentless_showroom_deals",
       "breakpoints": true
+    },
+    {
+      "idx": 71,
+      "version": "7",
+      "when": 1789830000000,
+      "tag": "0071_vehicle_listings",
+      "breakpoints": true
     }
   ]
 }
