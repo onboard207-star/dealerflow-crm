@@ -5,7 +5,8 @@ export interface TenantDatabaseContext {
 
 export interface DatabaseClient {
   query(queryText: string, values?: readonly unknown[]): Promise<unknown>;
-  release(): void;
+  /** Passing an error asks node-postgres to discard the client instead of returning it to the pool. */
+  release(error?: Error): void;
 }
 
 export interface DatabasePool {
@@ -26,6 +27,7 @@ export async function withTenantDatabaseContext<Result>(
 ): Promise<Result> {
   assertDatabaseContext(context);
   const client = await pool.connect();
+  let clientDiscarded = false;
 
   try {
     await client.query("BEGIN");
@@ -37,10 +39,18 @@ export async function withTenantDatabaseContext<Result>(
     await client.query("COMMIT");
     return result;
   } catch (error) {
-    await rollbackQuietly(client);
+    const rollbackError = await rollbackQuietly(client);
+    if (rollbackError) {
+      clientDiscarded = true;
+      client.release(rollbackError);
+      throw error;
+    }
     throw error;
   } finally {
-    client.release();
+    // A client discarded above must not be released back into the pool a second time.
+    // node-postgres tolerates repeated release calls, but keeping this path explicit
+    // protects alternate pool implementations used by tests and workers.
+    if (!clientDiscarded) client.release();
   }
 }
 
@@ -51,6 +61,7 @@ export async function withUserDatabaseContext<Result>(
 ): Promise<Result> {
   assertUserId(userId);
   const client = await pool.connect();
+  let clientDiscarded = false;
   try {
     await client.query("BEGIN");
     await client.query("SELECT set_config('app.user_id', $1, true)", [userId]);
@@ -58,10 +69,15 @@ export async function withUserDatabaseContext<Result>(
     await client.query("COMMIT");
     return result;
   } catch (error) {
-    await rollbackQuietly(client);
+    const rollbackError = await rollbackQuietly(client);
+    if (rollbackError) {
+      clientDiscarded = true;
+      client.release(rollbackError);
+      throw error;
+    }
     throw error;
   } finally {
-    client.release();
+    if (!clientDiscarded) client.release();
   }
 }
 
@@ -79,10 +95,13 @@ function assertUserId(userId: string): void {
   }
 }
 
-async function rollbackQuietly(client: DatabaseClient): Promise<void> {
+async function rollbackQuietly(client: DatabaseClient): Promise<Error | undefined> {
   try {
     await client.query("ROLLBACK");
+    return undefined;
   } catch {
-    // Preserve the original operation failure. The pool will discard a broken client.
+    // The caller preserves the original operation failure while marking this client
+    // unusable so it cannot be returned to the pool in an indeterminate state.
+    return new Error("Database rollback failed; client was discarded.");
   }
 }

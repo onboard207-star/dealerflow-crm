@@ -66,6 +66,27 @@ describe("withTenantDatabaseContext", () => {
 
     expect(query).toHaveBeenLastCalledWith("ROLLBACK");
     expect(release).toHaveBeenCalledOnce();
+    expect(release).toHaveBeenCalledWith();
+  });
+
+  it("discards the client when rollback fails", async () => {
+    const { pool, query, release } = createDatabaseDouble();
+    const failure = new Error("operation failed");
+    query.mockImplementation(async (statement) => {
+      if (statement === "ROLLBACK") throw new Error("connection lost");
+      return {};
+    });
+
+    await expect(
+      withTenantDatabaseContext(
+        pool,
+        { userId: "usr_salesperson_001", organizationId: "org_dealerflow_demo" },
+        async () => { throw failure; },
+      ),
+    ).rejects.toBe(failure);
+
+    expect(release).toHaveBeenCalledOnce();
+    expect(release.mock.calls[0]?.[0]).toBeInstanceOf(Error);
   });
 
   it("rejects untrusted context before acquiring a connection", async () => {
