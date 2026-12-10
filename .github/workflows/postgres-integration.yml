@@ -27,13 +27,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Explicit major/minor tags keep the compatibility targets reviewable.
-        # Update only after verifying the corresponding Render major version.
+        # Immutable multi-platform references verified against official Docker Hub metadata.
         include:
           - pg: "16"
-            image: "postgres:16.6-alpine"
+            image: "docker.io/library/postgres:16@sha256:ce81150802644ddfac1db4da9e63be6f2a3818aa6ee98a7a28838aeea65dc37a"
           - pg: "18"
-            image: "postgres:18.0-alpine"
+            image: "docker.io/library/postgres:18@sha256:64c8b0d31e4ab6ea665e8426ea406a94bf52de3c05b3a4a8bf713704eefa9328"
 
     services:
       postgres:
@@ -136,7 +135,7 @@ jobs:
 
       - name: Upload integration evidence
         if: always()
-        uses: actions/upload-artifact@v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: postgres-integration-${{ matrix.pg }}
           path: .integration-evidence/
