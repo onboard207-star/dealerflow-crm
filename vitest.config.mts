@@ -1,6 +1,6 @@
 import { fileURLToPath } from "node:url";
 
-import { defineConfig } from "vitest/config";
+import { configDefaults, defineConfig } from "vitest/config";
 
 export default defineConfig({
   resolve: {
@@ -11,6 +11,6 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["**/*.test.ts", "**/*.test.mjs"],
-    exclude: ["**/batch09b-provider-runtime.test.ts"],
+    exclude: [...configDefaults.exclude, "**/batch09b-provider-runtime.test.ts"],
   },
 });

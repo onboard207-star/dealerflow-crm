@@ -37,4 +37,11 @@ describe("Batch 09B transaction foundation acceptance", () => {
     expect(workflow).toContain("diagnostic-failures.txt");
     expect(workflow).toContain("Preserve failure status");
   });
+
+  it("keeps dependency and live-provider tests out of ordinary discovery", () => {
+    const config = read("vitest.config.mts");
+    expect(config).toContain("configDefaults.exclude");
+    expect(config).toContain("batch09b-provider-runtime.test.ts");
+    expect(config).not.toMatch(/exclude:\s*\[\s*\"\*\*\/batch09b-provider-runtime\.test\.ts\"\s*\]/);
+  });
 });
