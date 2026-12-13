@@ -158,6 +158,7 @@ jobs:
           } 2>&1 | tee integration-tests.log
 
       - name: Collect migration evidence
+        id: evidence
         if: always()
         env:
           PGPASSWORD: ${{ env.PGBOOTSTRAP_PASSWORD }}
@@ -187,8 +188,8 @@ jobs:
             grep -Eio 'sqlstate[ =:]+[0-9a-z]{5}' migration.log | head -20 > "$evidence_dir/migration-sqlstate.txt" || true
           fi
           printf 'migration_step=%s\ntest_step=%s\n' "${{ steps.migrate.outcome }}" "${{ steps.tests.outcome }}" > "$evidence_dir/step-outcomes.txt"
-          if grep -R -E 'bootstrap_password|migration_password|application_password' "$evidence_dir"; then
-            echo "Sensitive credential detected in diagnostic evidence" >&2
+          if grep -R -E -q 'bootstrap_password|migration_password|application_password' "$evidence_dir"; then
+            echo "Sensitive credential detected in diagnostic evidence; refusing artifact upload" >&2
             exit 1
           fi
           for required in \
@@ -203,7 +204,8 @@ jobs:
           done
 
       - name: Upload integration evidence
-        if: always()
+        id: upload
+        if: always() && steps.evidence.outcome == 'success'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: postgres-integration-${{ matrix.pg }}
@@ -216,3 +218,5 @@ jobs:
         run: |
           test "${{ steps.migrate.outcome }}" = success
           test "${{ steps.tests.outcome }}" = success
+          test "${{ steps.evidence.outcome }}" = success
+          test "${{ steps.upload.outcome }}" = success
