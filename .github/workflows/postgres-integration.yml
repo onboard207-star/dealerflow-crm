@@ -263,6 +263,20 @@ jobs:
           env -u PGBOOTSTRAP_USER -u PGBOOTSTRAP_PASSWORD -u PGPASSWORD -u PGMIGRATION_PASSWORD \
             node scripts/postgres-runtime-acceptance.mjs 2>&1 | tee runtime-acceptance.log
 
+      - name: Run Batch 09B live application-provider acceptance
+        id: provider_acceptance
+        if: steps.runtime_fixtures.outcome == 'success'
+        env:
+          CI: true
+          POSTGRES_PROVIDER_ACCEPTANCE: "1"
+          PGHOST: ${{ env.PGHOST }}
+          PGDATABASE: ${{ env.PGDATABASE }}
+          DATABASE_URL: postgresql://${{ env.PGAPP_USER }}:${{ env.PGAPP_PASSWORD }}@127.0.0.1:${{ env.PGPORT }}/${{ env.PGDATABASE }}
+        run: |
+          set -o pipefail
+          env -u PGBOOTSTRAP_USER -u PGBOOTSTRAP_PASSWORD -u PGPASSWORD -u PGMIGRATION_PASSWORD \
+            pnpm exec vitest run lib/server/database/batch09b-provider-runtime.test.ts --maxWorkers=1 2>&1 | tee provider-acceptance.log
+
       - name: Cleanup Batch 09B runtime fixtures
         id: runtime_fixture_cleanup
         if: always() && steps.runtime_fixtures.outcome == 'success'
@@ -314,10 +328,16 @@ jobs:
           fi
           printf 'migration_step=%s\ntest_step=%s\n' "${{ steps.migrate.outcome }}" "${{ steps.tests.outcome }}" > "$evidence_dir/step-outcomes.txt"
           printf 'runtime_fixtures=%s\nruntime_acceptance=%s\nruntime_fixture_cleanup=%s\n' "${{ steps.runtime_fixtures.outcome }}" "${{ steps.runtime_acceptance.outcome }}" "${{ steps.runtime_fixture_cleanup.outcome }}" >> "$evidence_dir/step-outcomes.txt"
+          printf 'provider_acceptance=%s\n' "${{ steps.provider_acceptance.outcome }}" >> "$evidence_dir/step-outcomes.txt"
           if [ -f runtime-acceptance.log ]; then
             sed -E 's#(postgres(ql)?://)[^[:space:]]+#\1[REDACTED]#g; s/(PGPASSWORD=)[^[:space:]]+/\1[REDACTED]/g' runtime-acceptance.log > "$evidence_dir/runtime-acceptance.log"
           else
             printf 'RUNTIME_ACCEPTANCE_STEP_SKIPPED=1\n' > "$evidence_dir/runtime-acceptance.log"
+          fi
+          if [ -f provider-acceptance.log ]; then
+            sed -E 's#(postgres(ql)?://)[^[:space:]]+#\1[REDACTED]#g; s/(PGPASSWORD=)[^[:space:]]+/\1[REDACTED]/g' provider-acceptance.log > "$evidence_dir/provider-acceptance.log"
+          else
+            printf 'PROVIDER_ACCEPTANCE_STEP_SKIPPED=1\n' > "$evidence_dir/provider-acceptance.log"
           fi
           : > "$evidence_dir/diagnostic-failures.txt"
           if grep -R -E 'bootstrap_password|migration_password|application_password' "$evidence_dir" >/dev/null 2>&1; then
@@ -340,6 +360,7 @@ jobs:
             "migration.log" \
             "integration-tests.log" \
             "runtime-acceptance.log" \
+            "provider-acceptance.log" \
             "step-outcomes.txt"; do
             test -s "$evidence_dir/$required" || { echo "Missing evidence: $required" >&2; exit 1; }
           done
@@ -371,5 +392,6 @@ jobs:
           test "${{ steps.upload.outcome }}" = success
           test "${{ steps.runtime_fixtures.outcome }}" = success
           test "${{ steps.runtime_acceptance.outcome }}" = success
+          test "${{ steps.provider_acceptance.outcome }}" = success
           test "${{ steps.runtime_fixture_cleanup.outcome }}" = success
           test ! -s integration-evidence/diagnostic-failures.txt

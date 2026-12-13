@@ -26,6 +26,8 @@ async function main() {
     await client.query("BEGIN");
     if (cleanup) {
       for (const org of orgs) {
+        await client.query("DELETE FROM audit_logs WHERE organization_id=$1", [org.id]);
+        await client.query("DELETE FROM lead_status_events WHERE organization_id=$1", [org.id]);
         await client.query("DELETE FROM leads WHERE organization_id=$1", [org.id]);
         await client.query("DELETE FROM customers WHERE organization_id=$1", [org.id]);
         await client.query("DELETE FROM membership_locations WHERE organization_id=$1", [org.id]);

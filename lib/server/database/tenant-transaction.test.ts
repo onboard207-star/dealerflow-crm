@@ -109,6 +109,15 @@ describe("withTenantDatabaseContext", () => {
     expect(release.mock.calls[0]?.[0]).toBeInstanceOf(TransactionCommitUnknownError);
   });
 
+  it("passes disposal failures to the pool release hook", async () => {
+    const { pool, release } = createDatabaseDouble();
+    release.mockImplementation(() => { throw new Error("release failed"); });
+
+    await expect(withTenantDatabaseContext(pool, { userId: "usr_salesperson_001", organizationId: "org_dealerflow_demo" }, async () => "complete"))
+      .rejects.toThrow("release failed");
+    expect(release).toHaveBeenCalledOnce();
+  });
+
   it("rejects untrusted context before acquiring a connection", async () => {
     const { pool } = createDatabaseDouble();
 
