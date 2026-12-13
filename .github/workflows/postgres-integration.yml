@@ -108,11 +108,14 @@ jobs:
           PGPASSWORD: ${{ env.PGBOOTSTRAP_PASSWORD }}
         run: |
           set -euo pipefail
+          test "$PGHOST" = "127.0.0.1"
+          test "$PGDATABASE" = "dealerflow_test"
           psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" <<'SQL'
           CREATE EXTENSION IF NOT EXISTS pgcrypto;
           CREATE ROLE migration_executor LOGIN PASSWORD 'migration_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
           CREATE ROLE dealerflow_app LOGIN PASSWORD 'application_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
           GRANT CONNECT, TEMPORARY ON DATABASE dealerflow_test TO migration_executor;
+          GRANT CREATE ON DATABASE dealerflow_test TO migration_executor;
           GRANT CONNECT ON DATABASE dealerflow_test TO dealerflow_app;
           ALTER SCHEMA public OWNER TO migration_executor;
           GRANT USAGE, CREATE ON SCHEMA public TO migration_executor;
@@ -131,8 +134,51 @@ jobs:
           set -o pipefail
           node scripts/render-migrate.mjs 2>&1 | tee migration.log
 
+      - name: Revoke temporary migration database create privilege
+        id: revoke_migration_create
+        if: always()
+        env:
+          PGPASSWORD: ${{ env.PGBOOTSTRAP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = "127.0.0.1"
+          test "$PGDATABASE" = "dealerflow_test"
+          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" \
+            -v ON_ERROR_STOP=1 \
+            -c 'REVOKE CREATE ON DATABASE dealerflow_test FROM migration_executor;'
+
+      - name: Verify migration database privilege revocation
+        id: verify_migration_privileges
+        if: always()
+        env:
+          PGPASSWORD: ${{ env.PGBOOTSTRAP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = "127.0.0.1"
+          test "$PGDATABASE" = "dealerflow_test"
+          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" \
+            -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          BEGIN
+            IF has_database_privilege('migration_executor', 'dealerflow_test', 'CREATE') THEN
+              RAISE EXCEPTION 'migration_executor still has database CREATE privilege';
+            END IF;
+            IF has_database_privilege('dealerflow_app', 'dealerflow_test', 'CREATE') THEN
+              RAISE EXCEPTION 'dealerflow_app has database CREATE privilege';
+            END IF;
+            IF EXISTS (
+              SELECT 1 FROM pg_roles
+              WHERE rolname IN ('migration_executor', 'dealerflow_app')
+                AND (rolsuper OR rolcreaterole OR rolcreatedb OR rolbypassrls)
+            ) THEN
+              RAISE EXCEPTION 'restricted database role has elevated attributes';
+            END IF;
+          END
+          $$;
+          SQL
+
       - name: Grant application DML after migrations
-        if: steps.migrate.outcome == 'success'
+        if: steps.migrate.outcome == 'success' && steps.revoke_migration_create.outcome == 'success' && steps.verify_migration_privileges.outcome == 'success'
         env:
           PGPASSWORD: ${{ env.PGBOOTSTRAP_PASSWORD }}
         run: |
@@ -146,7 +192,7 @@ jobs:
 
       - name: Run integration and regression tests
         id: tests
-        if: steps.migrate.outcome == 'success'
+        if: steps.migrate.outcome == 'success' && steps.revoke_migration_create.outcome == 'success' && steps.verify_migration_privileges.outcome == 'success'
         continue-on-error: true
         env:
           DATABASE_URL: postgresql://${{ env.PGAPP_USER }}:${{ env.PGAPP_PASSWORD }}@127.0.0.1:${{ env.PGPORT }}/${{ env.PGDATABASE }}
@@ -240,6 +286,8 @@ jobs:
         run: |
           test "${{ steps.migrate.outcome }}" = success
           test "${{ steps.tests.outcome }}" = success
+          test "${{ steps.revoke_migration_create.outcome }}" = success
+          test "${{ steps.verify_migration_privileges.outcome }}" = success
           test "${{ steps.evidence.outcome }}" = success
           test "${{ steps.upload.outcome }}" = success
           test ! -s integration-evidence/diagnostic-failures.txt
