@@ -126,9 +126,10 @@ jobs:
         continue-on-error: true
         env:
           DATABASE_URL: postgresql://${{ env.PGMIGRATION_USER }}:${{ env.PGMIGRATION_PASSWORD }}@127.0.0.1:${{ env.PGPORT }}/${{ env.PGDATABASE }}
+          DATABASE_SSL_MODE: disable
         run: |
           set -o pipefail
-          pnpm db:migrate 2>&1 | tee migration.log
+          node scripts/render-migrate.mjs 2>&1 | tee migration.log
 
       - name: Grant application DML after migrations
         if: steps.migrate.outcome == 'success'
@@ -194,6 +195,7 @@ jobs:
             grep -Eio '(sqlstate|code)[ =:]+['\''"]?[0-9a-z]{5}' migration.log | head -20 > "$evidence_dir/migration-sqlstate.txt" || true
           fi
           printf 'migration_step=%s\ntest_step=%s\n' "${{ steps.migrate.outcome }}" "${{ steps.tests.outcome }}" > "$evidence_dir/step-outcomes.txt"
+          : > "$evidence_dir/diagnostic-failures.txt"
           if grep -R -E 'bootstrap_password|migration_password|application_password' "$evidence_dir" >/dev/null 2>&1; then
             echo "Sensitive credential detected in diagnostic evidence; refusing artifact upload" >&2
             exit 1
@@ -217,7 +219,10 @@ jobs:
             test -s "$evidence_dir/$required" || { echo "Missing evidence: $required" >&2; exit 1; }
           done
           for diagnostic in version roles schema migration-progress; do
-            test "$(cat "$evidence_dir/postgres-${{ matrix.pg }}-$diagnostic.exit")" = 0 || { echo "Diagnostic query failed: $diagnostic" >&2; exit 1; }
+            if [ "$(cat "$evidence_dir/postgres-${{ matrix.pg }}-$diagnostic.exit")" != 0 ]; then
+              printf '%s\n' "$diagnostic" >> "$evidence_dir/diagnostic-failures.txt"
+              echo "Diagnostic query failed: $diagnostic" >&2
+            fi
           done
 
       - name: Upload integration evidence
@@ -237,3 +242,4 @@ jobs:
           test "${{ steps.tests.outcome }}" = success
           test "${{ steps.evidence.outcome }}" = success
           test "${{ steps.upload.outcome }}" = success
+          test ! -s integration-evidence/diagnostic-failures.txt
