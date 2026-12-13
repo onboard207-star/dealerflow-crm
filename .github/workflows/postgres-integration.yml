@@ -116,15 +116,22 @@ jobs:
           GRANT CONNECT ON DATABASE dealerflow_test TO dealerflow_app;
           ALTER SCHEMA public OWNER TO migration_executor;
           GRANT USAGE, CREATE ON SCHEMA public TO migration_executor;
+          CREATE SCHEMA IF NOT EXISTS drizzle AUTHORIZATION migration_executor;
+          GRANT USAGE, CREATE ON SCHEMA drizzle TO migration_executor;
           GRANT USAGE ON SCHEMA public TO dealerflow_app;
           SQL
 
       - name: Apply migrations with restricted migration role
+        id: migrate
+        continue-on-error: true
         env:
           DATABASE_URL: postgresql://${{ env.PGMIGRATION_USER }}:${{ env.PGMIGRATION_PASSWORD }}@127.0.0.1:${{ env.PGPORT }}/${{ env.PGDATABASE }}
-        run: pnpm db:migrate
+        run: |
+          set -o pipefail
+          pnpm db:migrate 2>&1 | tee migration.log
 
       - name: Grant application DML after migrations
+        if: steps.migrate.outcome == 'success'
         env:
           PGPASSWORD: ${{ env.PGBOOTSTRAP_PASSWORD }}
         run: |
@@ -137,27 +144,75 @@ jobs:
           SQL
 
       - name: Run integration and regression tests
+        id: tests
+        if: steps.migrate.outcome == 'success'
+        continue-on-error: true
         env:
           DATABASE_URL: postgresql://${{ env.PGAPP_USER }}:${{ env.PGAPP_PASSWORD }}@127.0.0.1:${{ env.PGPORT }}/${{ env.PGDATABASE }}
         run: |
-          pnpm db:check
-          pnpm test
-          pnpm typecheck
+          set -o pipefail
+          {
+            pnpm db:check
+            pnpm test
+            pnpm typecheck
+          } 2>&1 | tee integration-tests.log
 
       - name: Collect migration evidence
         if: always()
         env:
-          PGPASSWORD: ${{ env.PGMIGRATION_PASSWORD }}
+          PGPASSWORD: ${{ env.PGBOOTSTRAP_PASSWORD }}
         run: |
-          mkdir -p .integration-evidence
-          psql -h "$PGHOST" -p "$PGPORT" -U "$PGMIGRATION_USER" -d "$PGDATABASE" -Atc "SHOW server_version;" > .integration-evidence/postgres-${{ matrix.pg }}-version.txt
-          psql -h "$PGHOST" -p "$PGPORT" -U "$PGMIGRATION_USER" -d "$PGDATABASE" -Atc "SELECT rolname,rolsuper,rolbypassrls FROM pg_roles WHERE rolname IN ('migration_executor','dealerflow_app') ORDER BY rolname;" > .integration-evidence/postgres-${{ matrix.pg }}-roles.txt
+          set +e
+          evidence_dir=integration-evidence
+          rm -rf "$evidence_dir"
+          mkdir -p "$evidence_dir"
+          printf 'postgres_version=' > "$evidence_dir/postgres-${{ matrix.pg }}-version.txt"
+          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -Atc "SHOW server_version;" >> "$evidence_dir/postgres-${{ matrix.pg }}-version.txt" 2>&1
+          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -Atc "SELECT rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,rolbypassrls FROM pg_roles WHERE rolname IN ('migration_executor','dealerflow_app') ORDER BY rolname;" > "$evidence_dir/postgres-${{ matrix.pg }}-roles.txt" 2>&1
+          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -Atc "SELECT schemaname,schemaname AS schema_name FROM pg_namespace WHERE nspname='drizzle';" > "$evidence_dir/postgres-${{ matrix.pg }}-schema.txt" 2>&1
+          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -Atc "SELECT count(*) AS migration_rows FROM drizzle.__drizzle_migrations;" > "$evidence_dir/postgres-${{ matrix.pg }}-migration-progress.txt" 2>&1
+          for log in migration.log integration-tests.log; do
+            test -f "$log" || : > "$log"
+            if [ -f "$log" ]; then
+              sed -E 's#(postgres(ql)?://)[^[:space:]]+#\1[REDACTED]#g; s/(PGPASSWORD=)[^[:space:]]+/\1[REDACTED]/g' "$log" > "$evidence_dir/$log"
+            fi
+          done
+          if [ "${{ steps.migrate.outcome }}" = skipped ]; then
+            printf '\nMIGRATION_STEP_SKIPPED=1\n' >> "$evidence_dir/migration.log"
+          fi
+          if [ "${{ steps.tests.outcome }}" = skipped ]; then
+            printf '\nINTEGRATION_TEST_STEP_SKIPPED=1\n' >> "$evidence_dir/integration-tests.log"
+          fi
+          if [ -f migration.log ]; then
+            grep -Eio 'sqlstate[ =:]+[0-9a-z]{5}' migration.log | head -20 > "$evidence_dir/migration-sqlstate.txt" || true
+          fi
+          printf 'migration_step=%s\ntest_step=%s\n' "${{ steps.migrate.outcome }}" "${{ steps.tests.outcome }}" > "$evidence_dir/step-outcomes.txt"
+          if grep -R -E 'bootstrap_password|migration_password|application_password' "$evidence_dir"; then
+            echo "Sensitive credential detected in diagnostic evidence" >&2
+            exit 1
+          fi
+          for required in \
+            "postgres-${{ matrix.pg }}-version.txt" \
+            "postgres-${{ matrix.pg }}-roles.txt" \
+            "postgres-${{ matrix.pg }}-schema.txt" \
+            "postgres-${{ matrix.pg }}-migration-progress.txt" \
+            "migration.log" \
+            "integration-tests.log" \
+            "step-outcomes.txt"; do
+            test -s "$evidence_dir/$required" || { echo "Missing evidence: $required" >&2; exit 1; }
+          done
 
       - name: Upload integration evidence
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: postgres-integration-${{ matrix.pg }}
-          path: .integration-evidence/
-          if-no-files-found: ignore
+          path: integration-evidence/
+          if-no-files-found: error
           retention-days: 7
+
+      - name: Preserve failure status
+        if: always()
+        run: |
+          test "${{ steps.migrate.outcome }}" = success
+          test "${{ steps.tests.outcome }}" = success
