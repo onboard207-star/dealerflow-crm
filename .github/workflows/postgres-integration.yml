@@ -188,14 +188,17 @@ jobs:
             grep -Eio 'sqlstate[ =:]+[0-9a-z]{5}' migration.log | head -20 > "$evidence_dir/migration-sqlstate.txt" || true
           fi
           printf 'migration_step=%s\ntest_step=%s\n' "${{ steps.migrate.outcome }}" "${{ steps.tests.outcome }}" > "$evidence_dir/step-outcomes.txt"
-          grep -R -E -q 'bootstrap_password|migration_password|application_password' "$evidence_dir"
-          credential_scan_status=$?
-          if [ "$credential_scan_status" -eq 0 ]; then
+          if grep -R -E 'bootstrap_password|migration_password|application_password' "$evidence_dir" >/dev/null 2>&1; then
             echo "Sensitive credential detected in diagnostic evidence; refusing artifact upload" >&2
             exit 1
-          elif [ "$credential_scan_status" -ne 1 ]; then
+          else
+            credential_scan_status=$?
+            if [ "$credential_scan_status" -eq 1 ]; then
+              :
+            else
             echo "Credential scan failed with status $credential_scan_status; refusing artifact upload" >&2
             exit 1
+            fi
           fi
           for required in \
             "postgres-${{ matrix.pg }}-version.txt" \
