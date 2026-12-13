@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   TenantDatabaseContextError,
+  TransactionCommitUnknownError,
   withTenantDatabaseContext,
   withUserDatabaseContext,
   type DatabaseClient,
@@ -87,6 +88,25 @@ describe("withTenantDatabaseContext", () => {
 
     expect(release).toHaveBeenCalledOnce();
     expect(release.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+  });
+
+  it("classifies a commit transport failure as unknown and never rolls back", async () => {
+    const { pool, query, release } = createDatabaseDouble();
+    query.mockImplementation(async (statement) => {
+      if (statement === "COMMIT") throw new Error("connection lost after commit");
+      return {};
+    });
+
+    await expect(
+      withTenantDatabaseContext(
+        pool,
+        { userId: "usr_salesperson_001", organizationId: "org_dealerflow_demo" },
+        async () => "applied",
+      ),
+    ).rejects.toBeInstanceOf(TransactionCommitUnknownError);
+
+    expect(query).not.toHaveBeenCalledWith("ROLLBACK");
+    expect(release.mock.calls[0]?.[0]).toBeInstanceOf(TransactionCommitUnknownError);
   });
 
   it("rejects untrusted context before acquiring a connection", async () => {

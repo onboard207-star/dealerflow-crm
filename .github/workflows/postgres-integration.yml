@@ -41,13 +41,13 @@ jobs:
       postgres:
         image: ${{ matrix.image }}
         env:
-          POSTGRES_USER: migration_executor
-          POSTGRES_PASSWORD: migration_password
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: bootstrap_password
           POSTGRES_DB: dealerflow_test
         ports:
           - 5432:5432
         options: >-
-          --health-cmd "pg_isready -U migration_executor -d dealerflow_test"
+          --health-cmd "pg_isready -U postgres -d dealerflow_test"
           --health-interval 5s
           --health-timeout 5s
           --health-retries 20
@@ -59,6 +59,8 @@ jobs:
       PGDATABASE: dealerflow_test
       PGMIGRATION_USER: migration_executor
       PGMIGRATION_PASSWORD: migration_password
+      PGBOOTSTRAP_USER: postgres
+      PGBOOTSTRAP_PASSWORD: bootstrap_password
       PGAPP_USER: dealerflow_app
       PGAPP_PASSWORD: application_password
 
@@ -93,30 +95,45 @@ jobs:
 
       - name: Wait for PostgreSQL
         env:
-          PGPASSWORD: ${{ env.PGMIGRATION_PASSWORD }}
+          PGPASSWORD: ${{ env.PGBOOTSTRAP_PASSWORD }}
         run: |
           for attempt in $(seq 1 30); do
-            pg_isready -h "$PGHOST" -p "$PGPORT" -U "$PGMIGRATION_USER" -d "$PGDATABASE" && exit 0
+            pg_isready -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" && exit 0
             sleep 2
           done
           exit 1
+
+      - name: Bootstrap restricted migration role
+        env:
+          PGPASSWORD: ${{ env.PGBOOTSTRAP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" <<'SQL'
+          CREATE EXTENSION IF NOT EXISTS pgcrypto;
+          CREATE ROLE migration_executor LOGIN PASSWORD 'migration_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+          CREATE ROLE dealerflow_app LOGIN PASSWORD 'application_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+          GRANT CONNECT, TEMPORARY ON DATABASE dealerflow_test TO migration_executor;
+          GRANT CONNECT ON DATABASE dealerflow_test TO dealerflow_app;
+          ALTER SCHEMA public OWNER TO migration_executor;
+          GRANT USAGE, CREATE ON SCHEMA public TO migration_executor;
+          GRANT USAGE ON SCHEMA public TO dealerflow_app;
+          SQL
 
       - name: Apply migrations with restricted migration role
         env:
           DATABASE_URL: postgresql://${{ env.PGMIGRATION_USER }}:${{ env.PGMIGRATION_PASSWORD }}@127.0.0.1:${{ env.PGPORT }}/${{ env.PGDATABASE }}
         run: pnpm db:migrate
 
-      - name: Create restricted application role
+      - name: Grant application DML after migrations
         env:
-          PGPASSWORD: ${{ env.PGMIGRATION_PASSWORD }}
+          PGPASSWORD: ${{ env.PGBOOTSTRAP_PASSWORD }}
         run: |
           set -euo pipefail
-          psql -h "$PGHOST" -p "$PGPORT" -U "$PGMIGRATION_USER" -d "$PGDATABASE" <<'SQL'
-          CREATE ROLE dealerflow_app LOGIN PASSWORD 'application_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
-          GRANT CONNECT ON DATABASE dealerflow_test TO dealerflow_app;
-          GRANT USAGE ON SCHEMA public TO dealerflow_app;
+          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" <<'SQL'
           GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO dealerflow_app;
           GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO dealerflow_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE migration_executor IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO dealerflow_app;
+          ALTER DEFAULT PRIVILEGES FOR ROLE migration_executor IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO dealerflow_app;
           SQL
 
       - name: Run integration and regression tests

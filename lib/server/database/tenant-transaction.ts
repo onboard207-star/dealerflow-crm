@@ -20,6 +20,17 @@ export class TenantDatabaseContextError extends Error {
   }
 }
 
+/** A commit transport error has an unknown outcome and must never be blindly retried. */
+export class TransactionCommitUnknownError extends Error {
+  readonly outcome = "unknown" as const;
+  readonly reconciliationRequired = true as const;
+
+  constructor(cause: unknown) {
+    super("Transaction commit outcome is unknown; reconcile its durable receipt before retrying.", { cause });
+    this.name = "TransactionCommitUnknownError";
+  }
+}
+
 export async function withTenantDatabaseContext<Result>(
   pool: DatabasePool,
   context: TenantDatabaseContext,
@@ -28,6 +39,7 @@ export async function withTenantDatabaseContext<Result>(
   assertDatabaseContext(context);
   const client = await pool.connect();
   let clientDiscarded = false;
+  let commitAttempted = false;
 
   try {
     await client.query("BEGIN");
@@ -36,9 +48,16 @@ export async function withTenantDatabaseContext<Result>(
       [context.userId, context.organizationId],
     );
     const result = await operation(client);
+    commitAttempted = true;
     await client.query("COMMIT");
     return result;
   } catch (error) {
+    if (commitAttempted) {
+      clientDiscarded = true;
+      const unknown = new TransactionCommitUnknownError(error);
+      client.release(unknown);
+      throw unknown;
+    }
     const rollbackError = await rollbackQuietly(client);
     if (rollbackError) {
       clientDiscarded = true;
@@ -62,13 +81,21 @@ export async function withUserDatabaseContext<Result>(
   assertUserId(userId);
   const client = await pool.connect();
   let clientDiscarded = false;
+  let commitAttempted = false;
   try {
     await client.query("BEGIN");
     await client.query("SELECT set_config('app.user_id', $1, true)", [userId]);
     const result = await operation(client);
+    commitAttempted = true;
     await client.query("COMMIT");
     return result;
   } catch (error) {
+    if (commitAttempted) {
+      clientDiscarded = true;
+      const unknown = new TransactionCommitUnknownError(error);
+      client.release(unknown);
+      throw unknown;
+    }
     const rollbackError = await rollbackQuietly(client);
     if (rollbackError) {
       clientDiscarded = true;
