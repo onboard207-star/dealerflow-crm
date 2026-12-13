@@ -275,7 +275,7 @@ jobs:
         run: |
           set -o pipefail
           env -u PGBOOTSTRAP_USER -u PGBOOTSTRAP_PASSWORD -u PGPASSWORD -u PGMIGRATION_PASSWORD \
-            pnpm exec vitest run lib/server/database/batch09b-provider-runtime.test.ts --maxWorkers=1 2>&1 | tee provider-acceptance.log
+            pnpm exec vitest run --config vitest.postgres-runtime.config.mts --maxWorkers=1 2>&1 | tee provider-acceptance.log
 
       - name: Cleanup Batch 09B runtime fixtures
         id: runtime_fixture_cleanup

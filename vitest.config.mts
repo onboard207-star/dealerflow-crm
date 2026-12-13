@@ -11,5 +11,6 @@ export default defineConfig({
   test: {
     environment: "node",
     include: ["**/*.test.ts", "**/*.test.mjs"],
+    exclude: ["**/batch09b-provider-runtime.test.ts"],
   },
 });
