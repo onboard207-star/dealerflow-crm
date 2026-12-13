@@ -33,3 +33,8 @@ loopback database target, and an application-role URL containing
 
 Runtime test failure is fail-closed in the CI workflow; a missing database or
 skipped fixture/acceptance step cannot produce a successful job.
+
+The durable idempotency assertion restores transaction-local tenant context
+after any prior rollback. PostgreSQL `COUNT(*)::int` is normalized strictly and
+must equal exactly one; missing, malformed, negative, zero, and duplicate counts
+fail the acceptance check.

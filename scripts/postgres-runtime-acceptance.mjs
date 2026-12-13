@@ -1,4 +1,5 @@
 import pg from "pg";
+import { assertExactOneCount } from "./postgres-runtime-count.mjs";
 
 const { Pool } = pg;
 const orgs = ["org_batch09b_alpha", "org_batch09b_beta"];
@@ -43,7 +44,14 @@ try {
   await holder.query("ROLLBACK");
 
   // The fixture lead's organization/idempotency pair is durable and unique; duplicate requests cannot add rows.
-  const duplicate = await clients[0].query("SELECT count(*)::int AS count FROM leads WHERE organization_id=$1 AND idempotency_key=$2", [orgs[0], `batch09b:${orgs[0]}:lead`]);
-  if (duplicate.rows[0].count !== 1) throw new Error("durable idempotency fixture count is not exactly one");
-  console.log(JSON.stringify({ status: "PASS", livePostgres: true, tenantIsolation: true, restrictedRole: true, roleAssumptionRejected: true, competingAggregateLock: true, durableIdempotencyCount: duplicate.rows[0].count, faultInjection: "NOT_RUN_SIMULATED_ONLY" }));
+  await clients[0].query("BEGIN");
+  await clients[0].query("SELECT set_config('app.user_id',$1,true), set_config('app.organization_id',$2,true)", [users[0], orgs[0]]);
+  let durableIdempotencyCount;
+  try {
+    const duplicate = await clients[0].query("SELECT count(*)::int AS count FROM leads WHERE organization_id=$1 AND idempotency_key=$2", [orgs[0], `batch09b:${orgs[0]}:lead`]);
+    durableIdempotencyCount = assertExactOneCount(duplicate.rows[0]?.count, "durable idempotency count");
+  } finally {
+    await clients[0].query("ROLLBACK");
+  }
+  console.log(JSON.stringify({ status: "PASS", livePostgres: true, tenantIsolation: true, restrictedRole: true, roleAssumptionRejected: true, competingAggregateLock: true, durableIdempotencyCount, faultInjection: "NOT_RUN_SIMULATED_ONLY" }));
 } finally { for (const client of clients) client.release(); await db.end(); }
