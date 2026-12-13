@@ -167,11 +167,17 @@ jobs:
           evidence_dir=integration-evidence
           rm -rf "$evidence_dir"
           mkdir -p "$evidence_dir"
-          printf 'postgres_version=' > "$evidence_dir/postgres-${{ matrix.pg }}-version.txt"
-          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -Atc "SHOW server_version;" >> "$evidence_dir/postgres-${{ matrix.pg }}-version.txt" 2>&1
-          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -Atc "SELECT rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,rolbypassrls FROM pg_roles WHERE rolname IN ('migration_executor','dealerflow_app') ORDER BY rolname;" > "$evidence_dir/postgres-${{ matrix.pg }}-roles.txt" 2>&1
-          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -Atc "SELECT schemaname,schemaname AS schema_name FROM pg_namespace WHERE nspname='drizzle';" > "$evidence_dir/postgres-${{ matrix.pg }}-schema.txt" 2>&1
-          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -Atc "SELECT count(*) AS migration_rows FROM drizzle.__drizzle_migrations;" > "$evidence_dir/postgres-${{ matrix.pg }}-migration-progress.txt" 2>&1
+          run_diag() {
+            name="$1"
+            shift
+            "$@" > "$evidence_dir/$name.txt" 2>&1
+            rc=$?
+            printf '%s\n' "$rc" > "$evidence_dir/$name.exit"
+          }
+          run_diag "postgres-${{ matrix.pg }}-version" psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -Atc "SHOW server_version;"
+          run_diag "postgres-${{ matrix.pg }}-roles" psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -Atc "SELECT rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,rolbypassrls FROM pg_roles WHERE rolname IN ('migration_executor','dealerflow_app') ORDER BY rolname;"
+          run_diag "postgres-${{ matrix.pg }}-schema" psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -Atc "SELECT nspname AS schema_name FROM pg_namespace WHERE nspname='drizzle';"
+          run_diag "postgres-${{ matrix.pg }}-migration-progress" psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -Atc "SELECT CASE WHEN to_regclass('drizzle.__drizzle_migrations') IS NULL THEN 'migration_table=absent' ELSE 'migration_rows=' || (SELECT count(*)::text FROM drizzle.__drizzle_migrations) END;"
           for log in migration.log integration-tests.log; do
             test -f "$log" || : > "$log"
             if [ -f "$log" ]; then
@@ -185,7 +191,7 @@ jobs:
             printf '\nINTEGRATION_TEST_STEP_SKIPPED=1\n' >> "$evidence_dir/integration-tests.log"
           fi
           if [ -f migration.log ]; then
-            grep -Eio 'sqlstate[ =:]+[0-9a-z]{5}' migration.log | head -20 > "$evidence_dir/migration-sqlstate.txt" || true
+            grep -Eio '(sqlstate|code)[ =:]+['\''"]?[0-9a-z]{5}' migration.log | head -20 > "$evidence_dir/migration-sqlstate.txt" || true
           fi
           printf 'migration_step=%s\ntest_step=%s\n' "${{ steps.migrate.outcome }}" "${{ steps.tests.outcome }}" > "$evidence_dir/step-outcomes.txt"
           if grep -R -E 'bootstrap_password|migration_password|application_password' "$evidence_dir" >/dev/null 2>&1; then
@@ -209,6 +215,9 @@ jobs:
             "integration-tests.log" \
             "step-outcomes.txt"; do
             test -s "$evidence_dir/$required" || { echo "Missing evidence: $required" >&2; exit 1; }
+          done
+          for diagnostic in version roles schema migration-progress; do
+            test "$(cat "$evidence_dir/postgres-${{ matrix.pg }}-$diagnostic.exit")" = 0 || { echo "Diagnostic query failed: $diagnostic" >&2; exit 1; }
           done
 
       - name: Upload integration evidence
