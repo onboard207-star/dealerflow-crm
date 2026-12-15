@@ -12,3 +12,5 @@ export {
   type DatabasePool,
   type TenantDatabaseContext,
 } from "./tenant-transaction";
+export * from "./transaction-receipts";
+export * from "./transaction-outbox";

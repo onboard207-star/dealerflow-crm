@@ -1931,3 +1931,83 @@ export const leadIntakeRecords = pgTable("lead_intake_records", {
   foreignKey({ columns: [table.organizationId, table.followUpTaskId], foreignColumns: [tasks.organizationId, tasks.id], name: "lead_intakes_task_fk" }),
   foreignKey({ columns: [table.organizationId, table.appointmentId], foreignColumns: [appointments.organizationId, appointments.id], name: "lead_intakes_appointment_fk" }),
 ]);
+
+// B1-A.3 transaction foundation candidates. These definitions mirror the
+// unpublished 0072-0074 SQL without changing migration history.
+export const transactionReceipts = pgTable("transaction_receipts", {
+  receiptId: text("receipt_id").primaryKey(),
+  organizationId: text("organization_id").notNull(),
+  locationId: text("location_id"),
+  operationId: text("operation_id").notNull(),
+  operationType: text("operation_type").notNull(),
+  schemaVersion: integer("schema_version").notNull(),
+  idempotencyKey: text("idempotency_key").notNull(),
+  requestFingerprint: text("request_fingerprint").notNull(),
+  actorUserId: text("actor_user_id").notNull(),
+  authorizationProvenance: jsonb("authorization_provenance").$type<Record<string, unknown>>().notNull(),
+  entityType: text("entity_type"),
+  entityId: text("entity_id"),
+  outcome: text("outcome").notNull(),
+  committedEvidence: jsonb("committed_evidence").$type<Record<string, unknown>>(),
+  reconciliationStatus: text("reconciliation_status").default("not_required").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  reconciledAt: timestamp("reconciled_at", { withTimezone: true }),
+}, (table) => [
+  uniqueIndex("transaction_receipts_org_id_unique").on(table.organizationId, table.receiptId),
+  uniqueIndex("transaction_receipts_operation_unique").on(table.organizationId, table.operationId),
+  uniqueIndex("transaction_receipts_idempotency_unique").on(table.organizationId, table.idempotencyKey, table.schemaVersion),
+  index("transaction_receipts_entity_idx").on(table.organizationId, table.entityType, table.entityId),
+  index("transaction_receipts_reconcile_idx").on(table.organizationId, table.reconciliationStatus, table.createdAt),
+  check("transaction_receipts_schema_version_check", sql`${table.schemaVersion} > 0`),
+  check("transaction_receipts_outcome_check", sql`${table.outcome} in ('committed','rejected','unknown','reconciled')`),
+  check("transaction_receipts_reconciliation_status_check", sql`${table.reconciliationStatus} in ('not_required','pending','resolved','conflict')`),
+  foreignKey({ columns: [table.organizationId, table.locationId], foreignColumns: [locations.organizationId, locations.id], name: "transaction_receipts_location_fk" }),
+  foreignKey({ columns: [table.organizationId, table.actorUserId], foreignColumns: [organizationMemberships.organizationId, organizationMemberships.userId], name: "transaction_receipts_actor_fk" }),
+]);
+
+export const transactionOutbox = pgTable("transaction_outbox", {
+  eventId: text("event_id").primaryKey(),
+  organizationId: text("organization_id").notNull(),
+  receiptId: text("receipt_id").notNull(),
+  aggregateType: text("aggregate_type").notNull(),
+  aggregateId: text("aggregate_id").notNull(),
+  eventType: text("event_type").notNull(),
+  schemaVersion: integer("schema_version").notNull(),
+  idempotencyKey: text("idempotency_key").notNull(),
+  payload: jsonb("payload").$type<Record<string, unknown>>().notNull(),
+  state: text("state").default("pending").notNull(),
+  attemptCount: integer("attempt_count").default(0).notNull(),
+  nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
+  leaseOwner: text("lease_owner"),
+  leaseToken: integer("lease_token").default(0).notNull(),
+  leaseUntil: timestamp("lease_until", { withTimezone: true }),
+  lastErrorCode: text("last_error_code"),
+  lastErrorContext: jsonb("last_error_context").$type<Record<string, unknown>>(),
+  deliveredAt: timestamp("delivered_at", { withTimezone: true }),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("transaction_outbox_org_event_unique").on(table.organizationId, table.eventId),
+  uniqueIndex("transaction_outbox_idempotency_unique").on(table.organizationId, table.idempotencyKey),
+  index("transaction_outbox_due_idx").on(table.state, table.nextAttemptAt, table.createdAt),
+  index("transaction_outbox_aggregate_idx").on(table.organizationId, table.aggregateType, table.aggregateId),
+  check("transaction_outbox_schema_version_check", sql`${table.schemaVersion} > 0`),
+  check("transaction_outbox_attempt_count_check", sql`${table.attemptCount} >= 0`),
+  check("transaction_outbox_state_check", sql`${table.state} in ('pending','leased','delivered','retryable','dead_letter','unknown')`),
+  foreignKey({ columns: [table.organizationId, table.receiptId], foreignColumns: [transactionReceipts.organizationId, transactionReceipts.receiptId], name: "transaction_outbox_receipt_fk" }),
+]);
+
+export const transactionOutboxDeliveryAttempts = pgTable("transaction_outbox_delivery_attempts", {
+  attemptId: text("attempt_id").primaryKey(),
+  organizationId: text("organization_id").notNull(),
+  eventId: text("event_id").notNull(),
+  leaseOwner: text("lease_owner").notNull(),
+  leaseToken: integer("lease_token").notNull(),
+  outcome: text("outcome").notNull(),
+  errorCode: text("error_code"),
+  evidence: jsonb("evidence").$type<Record<string, unknown>>(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  index("outbox_attempts_event_idx").on(table.organizationId, table.eventId, table.createdAt),
+  check("outbox_attempts_outcome_check", sql`${table.outcome} in ('delivered','retryable','dead_letter','unknown')`),
+  foreignKey({ columns: [table.organizationId, table.eventId], foreignColumns: [transactionOutbox.organizationId, transactionOutbox.eventId], name: "outbox_attempt_event_fk" }),
+]);
