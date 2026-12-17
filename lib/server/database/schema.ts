@@ -6,6 +6,7 @@ import {
   integer,
   jsonb,
   pgEnum,
+  pgPolicy,
   pgTable,
   primaryKey,
   text,
@@ -1963,7 +1964,20 @@ export const transactionReceipts = pgTable("transaction_receipts", {
   check("transaction_receipts_reconciliation_status_check", sql`${table.reconciliationStatus} in ('not_required','pending','resolved','conflict')`),
   foreignKey({ columns: [table.organizationId, table.locationId], foreignColumns: [locations.organizationId, locations.id], name: "transaction_receipts_location_fk" }),
   foreignKey({ columns: [table.organizationId, table.actorUserId], foreignColumns: [organizationMemberships.organizationId, organizationMemberships.userId], name: "transaction_receipts_actor_fk" }),
-]);
+  pgPolicy("transaction_receipts_current_tenant_select", {
+    for: "select",
+    using: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'')`,
+  }),
+  pgPolicy("transaction_receipts_current_tenant_insert", {
+    for: "insert",
+    withCheck: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'')`,
+  }),
+  pgPolicy("transaction_receipts_authorized_reconcile", {
+    for: "update",
+    using: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'') AND "outcome"='unknown' AND "reconciliation_status"='pending' AND "actor_user_id"=nullif(current_setting('app.user_id',true),'')`,
+    withCheck: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'') AND "outcome"='reconciled' AND "reconciliation_status"='resolved'`,
+  }),
+]).enableRLS();
 
 export const transactionOutbox = pgTable("transaction_outbox", {
   eventId: text("event_id").primaryKey(),
@@ -1994,7 +2008,20 @@ export const transactionOutbox = pgTable("transaction_outbox", {
   check("transaction_outbox_attempt_count_check", sql`${table.attemptCount} >= 0`),
   check("transaction_outbox_state_check", sql`${table.state} in ('pending','leased','delivered','retryable','dead_letter','unknown')`),
   foreignKey({ columns: [table.organizationId, table.receiptId], foreignColumns: [transactionReceipts.organizationId, transactionReceipts.receiptId], name: "transaction_outbox_receipt_fk" }),
-]);
+  pgPolicy("transaction_outbox_current_tenant_select", {
+    for: "select",
+    using: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'')`,
+  }),
+  pgPolicy("transaction_outbox_current_tenant_insert", {
+    for: "insert",
+    withCheck: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'')`,
+  }),
+  pgPolicy("transaction_outbox_current_tenant_update", {
+    for: "update",
+    using: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'')`,
+    withCheck: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'')`,
+  }),
+]).enableRLS();
 
 export const transactionOutboxDeliveryAttempts = pgTable("transaction_outbox_delivery_attempts", {
   attemptId: text("attempt_id").primaryKey(),
@@ -2010,4 +2037,12 @@ export const transactionOutboxDeliveryAttempts = pgTable("transaction_outbox_del
   index("outbox_attempts_event_idx").on(table.organizationId, table.eventId, table.createdAt),
   check("outbox_attempts_outcome_check", sql`${table.outcome} in ('delivered','retryable','dead_letter','unknown')`),
   foreignKey({ columns: [table.organizationId, table.eventId], foreignColumns: [transactionOutbox.organizationId, transactionOutbox.eventId], name: "outbox_attempt_event_fk" }),
-]);
+  pgPolicy("outbox_attempts_current_tenant_select", {
+    for: "select",
+    using: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'')`,
+  }),
+  pgPolicy("outbox_attempts_current_tenant_insert", {
+    for: "insert",
+    withCheck: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'')`,
+  }),
+]).enableRLS();

@@ -3,6 +3,8 @@ export {
   LeadIntakeService,
   LeadIntakeValidationError,
   type LeadIntakeRequest,
+  type LeadIntakeReceiptInput,
+  type LeadIntakeOutboxInput,
   type LeadIntakeResult,
   type InboundAppointmentRequest,
   type InboundVehicleInterest,

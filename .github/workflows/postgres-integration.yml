@@ -110,7 +110,7 @@ jobs:
           set -euo pipefail
           test "$PGHOST" = "127.0.0.1"
           test "$PGDATABASE" = "dealerflow_test"
-          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" <<'SQL'
+          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -v ON_ERROR_STOP=1 <<'SQL'
           CREATE EXTENSION IF NOT EXISTS pgcrypto;
           CREATE ROLE migration_executor LOGIN PASSWORD 'migration_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
           CREATE ROLE dealerflow_app LOGIN PASSWORD 'application_password' NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
@@ -210,12 +210,13 @@ jobs:
           SQL
 
       - name: Grant application DML after migrations
+        id: grant_application_dml
         if: steps.migrate.outcome == 'success' && steps.revoke_migration_create.outcome == 'success' && steps.verify_migration_privileges.outcome == 'success'
         env:
           PGPASSWORD: ${{ env.PGBOOTSTRAP_PASSWORD }}
         run: |
           set -euo pipefail
-          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" <<'SQL'
+          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" -v ON_ERROR_STOP=1 <<'SQL'
           GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO dealerflow_app;
           GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO dealerflow_app;
           ALTER DEFAULT PRIVILEGES FOR ROLE migration_executor IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO dealerflow_app;
@@ -224,7 +225,7 @@ jobs:
 
       - name: Run integration and regression tests
         id: tests
-        if: steps.migrate.outcome == 'success' && steps.revoke_migration_create.outcome == 'success' && steps.verify_migration_privileges.outcome == 'success'
+        if: steps.migrate.outcome == 'success' && steps.revoke_migration_create.outcome == 'success' && steps.verify_migration_privileges.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
         continue-on-error: true
         env:
           DATABASE_URL: postgresql://${{ env.PGAPP_USER }}:${{ env.PGAPP_PASSWORD }}@127.0.0.1:${{ env.PGPORT }}/${{ env.PGDATABASE }}
@@ -238,7 +239,7 @@ jobs:
 
       - name: Bootstrap Batch 09B runtime fixtures
         id: runtime_fixtures
-        if: steps.migrate.outcome == 'success' && steps.revoke_migration_create.outcome == 'success' && steps.verify_migration_privileges.outcome == 'success'
+        if: steps.migrate.outcome == 'success' && steps.revoke_migration_create.outcome == 'success' && steps.verify_migration_privileges.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
         env:
           CI: true
           POSTGRES_FIXTURE_AUTHORIZED: "1"
@@ -251,7 +252,7 @@ jobs:
 
       - name: Run Batch 09B PostgreSQL runtime acceptance
         id: runtime_acceptance
-        if: steps.runtime_fixtures.outcome == 'success'
+        if: steps.runtime_fixtures.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
         env:
           CI: true
           POSTGRES_RUNTIME_ACCEPTANCE: "1"
@@ -265,7 +266,7 @@ jobs:
 
       - name: Run Batch 09B live application-provider acceptance
         id: provider_acceptance
-        if: steps.runtime_fixtures.outcome == 'success'
+        if: steps.runtime_fixtures.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
         env:
           CI: true
           POSTGRES_PROVIDER_ACCEPTANCE: "1"
@@ -274,8 +275,50 @@ jobs:
           DATABASE_URL: postgresql://${{ env.PGAPP_USER }}:${{ env.PGAPP_PASSWORD }}@127.0.0.1:${{ env.PGPORT }}/${{ env.PGDATABASE }}
         run: |
           set -o pipefail
+          rm -f provider-vitest-report.json
           env -u PGBOOTSTRAP_USER -u PGBOOTSTRAP_PASSWORD -u PGPASSWORD -u PGMIGRATION_PASSWORD \
-            pnpm exec vitest run --config vitest.postgres-runtime.config.mts --maxWorkers=1 2>&1 | tee provider-acceptance.log
+            pnpm exec vitest run --config vitest.postgres-runtime.config.mts --maxWorkers=1 --reporter=default --reporter=json --outputFile=provider-vitest-report.json 2>&1 | tee provider-acceptance.log
+          node -e 'const fs=require("fs"); const r=JSON.parse(fs.readFileSync("provider-vitest-report.json","utf8")); const complete=[r.numTotalTests,r.numPassedTests,r.numFailedTests,r.numPendingTests].every(Number.isInteger); if(!complete || r.numTotalTests!==1 || r.numPassedTests!==1 || r.numFailedTests!==0 || r.numPendingTests!==0) { console.error("Incomplete or skipped provider acceptance report"); process.exit(1); }'
+
+      - name: Run Batch 09C transaction-foundation diagnostic
+        id: transaction_foundation_diagnostic
+        if: steps.runtime_fixtures.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
+        env:
+          CI: true
+          POSTGRES_RUNTIME_ACCEPTANCE: "1"
+          PGHOST: ${{ env.PGHOST }}
+          PGDATABASE: ${{ env.PGDATABASE }}
+          DATABASE_URL: postgresql://${{ env.PGAPP_USER }}:${{ env.PGAPP_PASSWORD }}@127.0.0.1:${{ env.PGPORT }}/${{ env.PGDATABASE }}
+        run: |
+          set -o pipefail
+          env -u PGBOOTSTRAP_USER -u PGBOOTSTRAP_PASSWORD -u PGPASSWORD -u PGMIGRATION_PASSWORD \
+            node scripts/postgres-runtime-transaction-foundation.mjs 2>&1 | tee transaction-foundation-diagnostic.log
+
+      - name: Run Batch 09C transport fault acceptance
+        id: transport_fault_acceptance
+        if: steps.runtime_fixtures.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
+        env:
+          CI: true
+          POSTGRES_RUNTIME_ACCEPTANCE: "1"
+          PGHOST: ${{ env.PGHOST }}
+          PGDATABASE: ${{ env.PGDATABASE }}
+          DATABASE_URL: postgresql://${{ env.PGAPP_USER }}:${{ env.PGAPP_PASSWORD }}@127.0.0.1:${{ env.PGPORT }}/${{ env.PGDATABASE }}
+        run: |
+          set -o pipefail
+          env -u PGBOOTSTRAP_USER -u PGBOOTSTRAP_PASSWORD -u PGPASSWORD -u PGMIGRATION_PASSWORD node scripts/postgres-runtime-transport-faults.mjs 2>&1 | tee transport-fault-acceptance.log
+
+      - name: Run Batch 09C outbox worker acceptance
+        id: outbox_acceptance
+        if: steps.runtime_fixtures.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
+        env:
+          CI: true
+          POSTGRES_RUNTIME_ACCEPTANCE: "1"
+          PGHOST: ${{ env.PGHOST }}
+          PGDATABASE: ${{ env.PGDATABASE }}
+          DATABASE_URL: postgresql://${{ env.PGAPP_USER }}:${{ env.PGAPP_PASSWORD }}@127.0.0.1:${{ env.PGPORT }}/${{ env.PGDATABASE }}
+        run: |
+          set -o pipefail
+          env -u PGBOOTSTRAP_USER -u PGBOOTSTRAP_PASSWORD -u PGPASSWORD -u PGMIGRATION_PASSWORD node scripts/postgres-runtime-outbox-acceptance.mjs 2>&1 | tee outbox-acceptance.log
 
       - name: Cleanup Batch 09B runtime fixtures
         id: runtime_fixture_cleanup
@@ -328,7 +371,7 @@ jobs:
           fi
           printf 'migration_step=%s\ntest_step=%s\n' "${{ steps.migrate.outcome }}" "${{ steps.tests.outcome }}" > "$evidence_dir/step-outcomes.txt"
           printf 'runtime_fixtures=%s\nruntime_acceptance=%s\nruntime_fixture_cleanup=%s\n' "${{ steps.runtime_fixtures.outcome }}" "${{ steps.runtime_acceptance.outcome }}" "${{ steps.runtime_fixture_cleanup.outcome }}" >> "$evidence_dir/step-outcomes.txt"
-          printf 'provider_acceptance=%s\n' "${{ steps.provider_acceptance.outcome }}" >> "$evidence_dir/step-outcomes.txt"
+          printf 'provider_acceptance=%s\ntransaction_foundation_diagnostic=%s\ntransport_fault_acceptance=%s\noutbox_acceptance=%s\n' "${{ steps.provider_acceptance.outcome }}" "${{ steps.transaction_foundation_diagnostic.outcome }}" "${{ steps.transport_fault_acceptance.outcome }}" "${{ steps.outbox_acceptance.outcome }}" >> "$evidence_dir/step-outcomes.txt"
           if [ -f runtime-acceptance.log ]; then
             sed -E 's#(postgres(ql)?://)[^[:space:]]+#\1[REDACTED]#g; s/(PGPASSWORD=)[^[:space:]]+/\1[REDACTED]/g' runtime-acceptance.log > "$evidence_dir/runtime-acceptance.log"
           else
@@ -338,6 +381,29 @@ jobs:
             sed -E 's#(postgres(ql)?://)[^[:space:]]+#\1[REDACTED]#g; s/(PGPASSWORD=)[^[:space:]]+/\1[REDACTED]/g' provider-acceptance.log > "$evidence_dir/provider-acceptance.log"
           else
             printf 'PROVIDER_ACCEPTANCE_STEP_SKIPPED=1\n' > "$evidence_dir/provider-acceptance.log"
+          fi
+          if [ -f provider-vitest-report.json ]; then
+            cp provider-vitest-report.json "$evidence_dir/provider-vitest-report.json"
+          else
+            printf 'PROVIDER_ACCEPTANCE_REPORT_MISSING=1\n' > "$evidence_dir/provider-vitest-report.json"
+          fi
+          if [ -f transaction-foundation-diagnostic.log ]; then
+            sed -E 's#(postgres(ql)?://)[^[:space:]]+#\1[REDACTED]#g; s/(PGPASSWORD=)[^[:space:]]+/\1[REDACTED]/g' transaction-foundation-diagnostic.log > "$evidence_dir/transaction-foundation-diagnostic.log"
+          else
+            printf 'TRANSACTION_FOUNDATION_DIAGNOSTIC_STEP_SKIPPED=1\n' > "$evidence_dir/transaction-foundation-diagnostic.log"
+          fi
+          for log in transport-fault-acceptance.log outbox-acceptance.log; do
+            if [ -f "$log" ]; then sed -E 's#(postgres(ql)?://)[^[:space:]]+#\1[REDACTED]#g' "$log" > "$evidence_dir/$log"; else printf '%s\n' "${log}=SKIPPED" > "$evidence_dir/$log"; fi
+          done
+          if [ -f transport-fault-runtime.json ]; then
+            cp transport-fault-runtime.json "$evidence_dir/transport-fault-runtime.json"
+          else
+            printf '%s\n' 'TRANSPORT_FAULT_RUNTIME_EVIDENCE_MISSING=1' > "$evidence_dir/transport-fault-runtime.json"
+          fi
+          if [ -f outbox-runtime.json ]; then
+            cp outbox-runtime.json "$evidence_dir/outbox-runtime.json"
+          else
+            printf '%s\n' 'OUTBOX_RUNTIME_EVIDENCE_MISSING=1' > "$evidence_dir/outbox-runtime.json"
           fi
           : > "$evidence_dir/diagnostic-failures.txt"
           if grep -R -E 'bootstrap_password|migration_password|application_password' "$evidence_dir" >/dev/null 2>&1; then
@@ -361,6 +427,12 @@ jobs:
             "integration-tests.log" \
             "runtime-acceptance.log" \
             "provider-acceptance.log" \
+            "provider-vitest-report.json" \
+            "transaction-foundation-diagnostic.log" \
+            "transport-fault-acceptance.log" \
+            "outbox-acceptance.log" \
+            "transport-fault-runtime.json" \
+            "outbox-runtime.json" \
             "step-outcomes.txt"; do
             test -s "$evidence_dir/$required" || { echo "Missing evidence: $required" >&2; exit 1; }
           done
@@ -393,5 +465,9 @@ jobs:
           test "${{ steps.runtime_fixtures.outcome }}" = success
           test "${{ steps.runtime_acceptance.outcome }}" = success
           test "${{ steps.provider_acceptance.outcome }}" = success
+          test "${{ steps.transaction_foundation_diagnostic.outcome }}" = success
+          test "${{ steps.transport_fault_acceptance.outcome }}" = success
+          test "${{ steps.outbox_acceptance.outcome }}" = success
+          test "${{ steps.grant_application_dml.outcome }}" = success
           test "${{ steps.runtime_fixture_cleanup.outcome }}" = success
           test ! -s integration-evidence/diagnostic-failures.txt

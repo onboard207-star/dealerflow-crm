@@ -84,6 +84,36 @@ describe("PostgresCRMSession", () => {
     expect(database.calls[0]?.values).toEqual(["org_dealerflow:website:123"]);
   });
 
+  it("persists a lead receipt through the current transaction executor", async () => {
+    const database = new QueueDatabase(
+      { rows: [] },
+      { rows: [] },
+      { rows: [{ receipt_id: "rcpt_lir_1" }] },
+    );
+    const session = new PostgresCRMSession(database);
+
+    await session.persistTransactionReceipt({
+      receiptId: "rcpt_lir_1",
+      organizationId: "org_dealerflow",
+      locationId: "loc_main",
+      operationId: "lead-intake:lir_1",
+      idempotencyKey: "website:123",
+      requestFingerprint: "sha256:fingerprint",
+      actorUserId: "usr_salesperson",
+      authorizationProvenance: {
+        actorUserId: "usr_salesperson",
+        capabilities: ["lead.create"],
+      },
+      entityId: "lir_1",
+    });
+
+    expect(database.calls).toHaveLength(3);
+    expect(database.calls[0]?.text).toContain("pg_advisory_xact_lock");
+    expect(database.calls[1]?.text).toContain("transaction_receipts");
+    expect(database.calls[2]?.text).toContain("INSERT INTO transaction_receipts");
+    expect(database.calls.slice(1).every((call) => call.values?.includes("org_dealerflow"))).toBe(true);
+  });
+
   it("always scopes direct record reads by organization", async () => {
     const database = new QueueDatabase({ rows: [customerRow()] });
     const session = new PostgresCRMSession(database);

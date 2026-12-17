@@ -1,4 +1,5 @@
 import type { SqlExecutor } from "@/lib/server/data";
+import { withTenantDatabaseContext, type DatabasePool, type TenantDatabaseContext } from "@/lib/server/database/tenant-transaction";
 
 export type ReceiptOutcome = "committed" | "rejected" | "unknown" | "reconciled";
 export type ReconciliationStatus = "not_required" | "pending" | "resolved" | "conflict";
@@ -52,6 +53,15 @@ export async function createReceipt(db: SqlExecutor, input: TransactionReceiptIn
     [input.receiptId,input.organizationId,input.locationId ?? null,input.operationId,input.operationType,input.schemaVersion,input.idempotencyKey,input.requestFingerprint,input.actorUserId,JSON.stringify(input.authorizationProvenance),input.entityType ?? null,input.entityId ?? null,input.outcome,input.committedEvidence ? JSON.stringify(input.committedEvidence) : null],
   );
   return result.rows[0];
+}
+
+/** Executes a business mutation and its receipt in one tenant-scoped transaction. */
+export async function withReceiptTransaction<Result>(pool: DatabasePool, context: TenantDatabaseContext, input: TransactionReceiptInput, mutation: (db: SqlExecutor) => Promise<Result>) {
+  return withTenantDatabaseContext(pool, context, async (client) => {
+    const result = await mutation(client as unknown as SqlExecutor);
+    const receipt = await createReceipt(client as unknown as SqlExecutor, input);
+    return { result, receipt };
+  });
 }
 
 export async function reconcileReceipt(

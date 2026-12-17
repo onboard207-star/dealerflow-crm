@@ -1,5 +1,5 @@
 import type { Pool } from "pg";
-import type { InboundVehicleInterest, LeadIntakeProvider, LeadIntakeRecord, LeadIntakeSession, VehicleResolution } from "@/lib/application/leads";
+import type { InboundVehicleInterest, LeadIntakeOutboxInput, LeadIntakeProvider, LeadIntakeReceiptInput, LeadIntakeRecord, LeadIntakeSession, VehicleResolution } from "@/lib/application/leads";
 
 import { generateEntityId } from "@/lib/core/identifiers";
 import type {
@@ -25,6 +25,8 @@ import {
   type DatabaseClient,
   type TenantDatabaseContext,
 } from "@/lib/server/database";
+import { createReceipt } from "@/lib/server/database/transaction-receipts";
+import { appendOutboxEvent } from "@/lib/server/database/transaction-outbox";
 
 export interface QueryResult<Row> {
   rows: Row[];
@@ -182,6 +184,30 @@ export class PostgresCRMDataProvider implements CRMDataProvider,LeadIntakeProvid
 
 export class PostgresCRMSession implements LeadIntakeSession {
   constructor(private readonly database: SqlExecutor) {}
+
+  async findTransactionReceipt(input: { organizationId: string; idempotencyKey: string; schemaVersion: number }) {
+    const result = await this.database.query<{ request_fingerprint: string }>(
+      `SELECT request_fingerprint
+         FROM transaction_receipts
+        WHERE organization_id=$1 AND idempotency_key=$2 AND schema_version=$3
+        LIMIT 1`,
+      [input.organizationId, input.idempotencyKey, input.schemaVersion],
+    );
+    const row = result.rows[0];
+    return row ? { requestFingerprint: row.request_fingerprint } : null;
+  }
+
+  async persistTransactionReceipt(input: LeadIntakeReceiptInput) {
+    await createReceipt(this.database, { ...input, operationType: "lead.intake", schemaVersion: 1, entityType: "lead_intake_record", outcome: "committed" });
+  }
+
+  async persistTransactionOutbox(input: LeadIntakeOutboxInput) {
+    const row = await appendOutboxEvent(this.database, input);
+    if (!row) {
+      throw new Error("Lead intake outbox intent already exists or conflicts with the transaction receipt.");
+    }
+  }
+
 
   async acquireIdempotencyLock(scope: OrganizationScope, idempotencyKey: string) {
     await this.database.query(

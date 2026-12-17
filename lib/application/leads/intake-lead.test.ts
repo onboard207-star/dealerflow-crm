@@ -22,6 +22,8 @@ import {
   LeadIntakeService,
   LeadIntakeValidationError,
   type InboundVehicleInterest,
+  type LeadIntakeOutboxInput,
+  type LeadIntakeReceiptInput,
   type LeadIntakeProvider,
   type LeadIntakeRecord,
   type LeadIntakeSession,
@@ -77,12 +79,15 @@ class MemoryCRMProvider implements LeadIntakeProvider, LeadIntakeSession {
   readonly tasks: TaskRecord[] = [];
   readonly appointments: AppointmentRecord[] = [];
   readonly intakes: LeadIntakeRecord[] = [];
+  readonly receipts: LeadIntakeReceiptInput[] = [];
+  readonly outboxIntents: LeadIntakeOutboxInput[] = [];
   readonly intakeSources: Array<{ intakeId: string; source: string; sourceLeadId?: string }> = [];
   readonly vehicleInterests: Array<{ leadId: string; vehicleId: string }> = [];
   vehicleResolution: VehicleResolution = { label: "Unresolved vehicle interest", resolved: false };
   transactionCount = 0;
   customerWrites = 0;
   leadWrites = 0;
+  receiptFailure: Error | undefined;
 
   async acquireIdempotencyLock() {}
 
@@ -90,7 +95,35 @@ class MemoryCRMProvider implements LeadIntakeProvider, LeadIntakeSession {
     operation: (session: LeadIntakeSession) => Promise<Result>,
   ): Promise<Result> {
     this.transactionCount += 1;
-    return operation(this);
+    const snapshot = {
+      customers: [...this.customers],
+      leads: [...this.leads],
+      tasks: [...this.tasks],
+      appointments: [...this.appointments],
+      intakes: [...this.intakes],
+      intakeSources: [...this.intakeSources],
+      vehicleInterests: [...this.vehicleInterests],
+      receipts: [...this.receipts],
+      outboxIntents: [...this.outboxIntents],
+      customerWrites: this.customerWrites,
+      leadWrites: this.leadWrites,
+    };
+    try {
+      return await operation(this);
+    } catch (error) {
+      this.customers.splice(0, this.customers.length, ...snapshot.customers);
+      this.leads.splice(0, this.leads.length, ...snapshot.leads);
+      this.tasks.splice(0, this.tasks.length, ...snapshot.tasks);
+      this.appointments.splice(0, this.appointments.length, ...snapshot.appointments);
+      this.intakes.splice(0, this.intakes.length, ...snapshot.intakes);
+      this.intakeSources.splice(0, this.intakeSources.length, ...snapshot.intakeSources);
+      this.vehicleInterests.splice(0, this.vehicleInterests.length, ...snapshot.vehicleInterests);
+      this.receipts.splice(0, this.receipts.length, ...snapshot.receipts);
+      this.outboxIntents.splice(0, this.outboxIntents.length, ...snapshot.outboxIntents);
+      this.customerWrites = snapshot.customerWrites;
+      this.leadWrites = snapshot.leadWrites;
+      throw error;
+    }
   }
 
   async getCustomer(scope: OrganizationScope, customerId: string) {
@@ -190,6 +223,23 @@ class MemoryCRMProvider implements LeadIntakeProvider, LeadIntakeSession {
     return { leadId: intake.leadId, customerId: intake.customerId, taskId: intake.followUpTaskId,
       ...(intake.appointmentId ? { appointmentId: intake.appointmentId } : {}), intake };
   }
+  async findTransactionReceipt(input: { organizationId: string; idempotencyKey: string; schemaVersion: number }) {
+    void input.schemaVersion;
+    const receipt = this.receipts.find((item) => item.organizationId === input.organizationId && item.idempotencyKey === input.idempotencyKey);
+    return receipt ? { requestFingerprint: receipt.requestFingerprint } : null;
+  }
+  async persistTransactionReceipt(input: LeadIntakeReceiptInput) {
+    if (this.receiptFailure) throw this.receiptFailure;
+    const existing = await this.findTransactionReceipt({ organizationId: input.organizationId, idempotencyKey: input.idempotencyKey, schemaVersion: 1 });
+    if (existing && existing.requestFingerprint !== input.requestFingerprint) throw new Error("The idempotency key was reused with a different request payload.");
+    if (!existing) this.receipts.push(input);
+  }
+  async persistTransactionOutbox(input: LeadIntakeOutboxInput) {
+    if (this.outboxIntents.some((event) => event.organizationId === input.organizationId && event.idempotencyKey === input.idempotencyKey)) {
+      throw new Error("Lead intake outbox intent already exists or conflicts with the transaction receipt.");
+    }
+    this.outboxIntents.push(input);
+  }
   async findActiveLead(scope: OrganizationScope, input: { customerId: string; source: string }) {
     return this.leads.find((lead) => lead.organizationId === scope.organizationId && lead.customerId === input.customerId && lead.source === input.source && ["open", "working", "qualified"].includes(lead.status)) ?? null;
   }
@@ -230,6 +280,21 @@ describe("LeadIntakeService", () => {
     expect(result.lead.stage).toBe("new");
     expect(result.lead.sourceDetail).toBe("2026 CR-V Hybrid landing page");
     expect(provider.transactionCount).toBe(1);
+    expect(provider.receipts).toHaveLength(1);
+    expect(provider.receipts[0]).toMatchObject({
+      organizationId,
+      locationId,
+      operationId: `lead-intake:${result.intake.id}`,
+      idempotencyKey: "website-form:submission-123",
+    });
+    expect(provider.outboxIntents).toHaveLength(1);
+    expect(provider.outboxIntents[0]).toMatchObject({
+      organizationId,
+      receiptId: `rcpt_${result.intake.id}`,
+      aggregateId: result.intake.id,
+      eventType: "lead.intake.created",
+      idempotencyKey: "website-form:submission-123",
+    });
   });
 
   it("reuses an existing customer with matching tenant-scoped identity", async () => {
@@ -342,6 +407,36 @@ describe("LeadIntakeService", () => {
     expect(second.leadCreated).toBe(false);
     expect(provider.customerWrites).toBe(1);
     expect(provider.leadWrites).toBe(1);
+    expect(provider.receipts).toHaveLength(1);
+  });
+
+  it("rolls back all business writes when receipt persistence fails", async () => {
+    const provider = new MemoryCRMProvider();
+    provider.receiptFailure = new Error("receipt persistence failed");
+
+    await expect(createService(provider).intake(createRequest())).rejects.toThrow("receipt persistence failed");
+
+    expect(provider.customers).toHaveLength(0);
+    expect(provider.leads).toHaveLength(0);
+    expect(provider.tasks).toHaveLength(0);
+    expect(provider.intakes).toHaveLength(0);
+    expect(provider.receipts).toHaveLength(0);
+    expect(provider.outboxIntents).toHaveLength(0);
+  });
+
+  it("rejects changed-payload replay while preserving the original receipt and mutation", async () => {
+    const provider = new MemoryCRMProvider();
+    const service = createService(provider);
+    const first = await service.intake(createRequest());
+
+    await expect(service.intake(createRequest({ message: "A different request payload" }))).rejects.toThrow("different request payload");
+
+    expect(provider.customers).toHaveLength(1);
+    expect(provider.leads).toHaveLength(1);
+    expect(provider.intakes).toHaveLength(1);
+    expect(provider.receipts).toHaveLength(1);
+    expect(provider.outboxIntents).toHaveLength(1);
+    expect(provider.receipts[0]?.entityId).toBe(first.intake.id);
   });
 
   it("deduplicates a provider source ID even when the retry key changes", async () => {
