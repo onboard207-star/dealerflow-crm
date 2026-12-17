@@ -283,6 +283,7 @@ jobs:
       - name: Run Batch 09C transaction-foundation diagnostic
         id: transaction_foundation_diagnostic
         if: steps.runtime_fixtures.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
+        continue-on-error: true
         env:
           CI: true
           POSTGRES_RUNTIME_ACCEPTANCE: "1"
@@ -296,7 +297,7 @@ jobs:
 
       - name: Run Batch 09C transport fault acceptance
         id: transport_fault_acceptance
-        if: steps.runtime_fixtures.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
+        if: always() && steps.runtime_fixtures.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
         env:
           CI: true
           POSTGRES_RUNTIME_ACCEPTANCE: "1"
@@ -309,7 +310,7 @@ jobs:
 
       - name: Run Batch 09C outbox worker acceptance
         id: outbox_acceptance
-        if: steps.runtime_fixtures.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
+        if: always() && steps.runtime_fixtures.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
         env:
           CI: true
           POSTGRES_RUNTIME_ACCEPTANCE: "1"

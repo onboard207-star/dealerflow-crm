@@ -25,6 +25,18 @@ describe("transaction foundation offline acceptance", () => {
     }
   });
 
+  it("uses the receipt idempotency constraint for the diagnostic conflict target", () => {
+    const script = readFileSync(resolve(process.cwd(), "scripts/postgres-runtime-transaction-foundation.mjs"), "utf8");
+    expect(script).toContain("ON CONFLICT (organization_id,idempotency_key,schema_version) DO NOTHING");
+  });
+
+  it("keeps diagnostic failure from skipping mandatory transport and outbox suites", () => {
+    const workflow = readFileSync(resolve(process.cwd(), ".github/workflows/postgres-integration.yml"), "utf8");
+    expect(workflow).toMatch(/id: transaction_foundation_diagnostic[\s\S]*?continue-on-error: true/);
+    expect(workflow).toMatch(/id: transport_fault_acceptance[\s\S]*?if: always\(\) && steps\.runtime_fixtures\.outcome == 'success' && steps\.grant_application_dml\.outcome == 'success'/);
+    expect(workflow).toMatch(/id: outbox_acceptance[\s\S]*?if: always\(\) && steps\.runtime_fixtures\.outcome == 'success' && steps\.grant_application_dml\.outcome == 'success'/);
+  });
+
   it("rejects changed-payload idempotency reuse", async () => {
     const executor = db([[], [{ request_fingerprint: "old" }]]);
     await expect(createReceipt(executor as never, { receiptId: "r", organizationId: "o", operationId: "op", operationType: "lead", schemaVersion: 1, idempotencyKey: "k", requestFingerprint: "new", actorUserId: "u", authorizationProvenance: {}, outcome: "committed" })).rejects.toBeInstanceOf(ReceiptConflictError);

@@ -9,7 +9,7 @@ try {
   try {
     await client.query("BEGIN");
     await client.query("SELECT set_config('app.organization_id',$1,true)", ["org_batch09b_alpha"]);
-    const receipt = await client.query("INSERT INTO transaction_receipts (receipt_id,organization_id,operation_id,operation_type,schema_version,idempotency_key,request_fingerprint,actor_user_id,authorization_provenance,outcome,reconciliation_status) VALUES ($1,$2,$3,'runtime_acceptance',1,$4,$5,$6,$7::jsonb,'unknown','pending') ON CONFLICT (organization_id,idempotency_key) DO NOTHING RETURNING receipt_id", [`receipt_${id}`, "org_batch09b_alpha", id, id, "fingerprint:v1", "usr_batch09b_alpha", JSON.stringify({ capability: "transaction.receipt.reconcile" })]);
+    const receipt = await client.query("INSERT INTO transaction_receipts (receipt_id,organization_id,operation_id,operation_type,schema_version,idempotency_key,request_fingerprint,actor_user_id,authorization_provenance,outcome,reconciliation_status) VALUES ($1,$2,$3,'runtime_acceptance',1,$4,$5,$6,$7::jsonb,'unknown','pending') ON CONFLICT (organization_id,idempotency_key,schema_version) DO NOTHING RETURNING receipt_id", [`receipt_${id}`, "org_batch09b_alpha", id, id, "fingerprint:v1", "usr_batch09b_alpha", JSON.stringify({ capability: "transaction.receipt.reconcile" })]);
     if (receipt.rowCount !== 1) throw new Error("receipt atomic insert was not durable");
     const duplicate = await client.query("SELECT count(*)::int AS count FROM transaction_receipts WHERE organization_id=$1 AND idempotency_key=$2", ["org_batch09b_alpha", id]);
     if (duplicate.rows[0].count !== 1) throw new Error("duplicate receipt effect detected");
