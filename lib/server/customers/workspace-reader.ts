@@ -1,9 +1,14 @@
 import { withTenantDatabaseContext, type DatabasePool } from "@/lib/server/database";
+import { deriveCustomerLifecycle, type CustomerLifecycleSignal, type CustomerLifecycleStage } from "./lifecycle-intelligence";
 
 export type TimelineKind = "lead" | "communication" | "appointment" | "visit" | "task" | "vehicle" | "deal" | "quote" | "trade" | "delivery";
 export interface TimelineEntry { id: string; kind: TimelineKind; title: string; description?: string; status?: string; occurredAt: string; }
 export interface CustomerWorkspaceRecord {
   customer: { id: string; locationId?: string; displayName: string; firstName?:string;lastName?:string;email?: string; phone?: string; status: string; createdAt: string;updatedAt:string };
+  /** Provider-neutral identities are read only after tenant/location authorization. */
+  externalIdentities: readonly { provider: string; externalId: string; lastSyncedAt?: string }[];
+  ownershipHistory: readonly { id: string; action: string; occurredAt: string; correlationId?: string }[];
+  lifecycleIntelligence: { buyingCycleCount: number; activeBuyingCycle: boolean; sold: boolean; stage?: CustomerLifecycleStage; serviceActive?: boolean; retentionRisk?: boolean; repurchaseEligible?: boolean; lastActivityAt?: string };
   lead?: { id: string; source: string; stage: string; status: "open"|"working"|"qualified"|"sold"|"lost"|"archived"; assignedUserId?: string; assignedUserName?: string; createdAt: string };
   nextAppointment?: { id: string; type: string; status: string; startsAt: string; timezone: string; assignedUserId?: string };
   currentVisit?: { id: string; locationId: string; status: "checked-in" | "active"; purpose: string; arrivedAt: string; startedAt?: string; appointmentId?: string; assignedUserId?: string };
@@ -40,6 +45,23 @@ export class CustomerWorkspaceReader {
         [organizationId, customerId, allLocations, locationIds],
       )) as { rows: Array<{ id: string; location_id: string | null; display_name: string;first_name:string|null;last_name:string|null;email: string | null; phone: string | null; status: string; created_at: Date;updated_at:Date }> };
       const customer = customerResult.rows[0]; if (!customer) return null;
+      const identityResult = (await client.query(
+        `SELECT provider, source_record_id, last_synced_at
+           FROM external_record_mappings
+          WHERE organization_id=$1 AND entity_type='customer' AND entity_id=$2 AND provider='mastermind'
+          ORDER BY last_synced_at DESC NULLS LAST, source_record_id`,
+        [organizationId, customerId],
+      )) as { rows?: Array<{ provider: string; source_record_id: string; last_synced_at: Date | null }> };
+      const ownershipResult = (await client.query(
+        `SELECT id, action, created_at, correlation_id
+           FROM audit_logs
+          WHERE organization_id=$1 AND entity_type='customer' AND entity_id=$2
+            AND (action ILIKE '%ownership%' OR action ILIKE '%mastermind%')
+          ORDER BY created_at DESC, id DESC LIMIT 50`,
+        [organizationId, customerId],
+      )) as { rows?: Array<{ id: string; action: string; created_at: Date; correlation_id: string | null }> };
+      const externalIdentities = (identityResult.rows ?? []).map((row) => ({ provider: row.provider, externalId: row.source_record_id, ...(row.last_synced_at ? { lastSyncedAt: row.last_synced_at.toISOString() } : {}) }));
+      const ownershipHistory = (ownershipResult.rows ?? []).map((row) => ({ id: row.id, action: row.action, occurredAt: row.created_at.toISOString(), ...(row.correlation_id ? { correlationId: row.correlation_id } : {}) }));
       const leadResult = (await client.query(
         `SELECT l.id, l.source, l.stage, l.status, l.created_at, l.assigned_user_id, u.display_name AS assigned_user_name
          FROM leads l LEFT JOIN users u ON u.id = l.assigned_user_id
@@ -197,16 +219,55 @@ export class CustomerWorkspaceReader {
          ) events ORDER BY occurred_at DESC, id DESC LIMIT 50`,
         [organizationId, customerId, visibility.communications, visibility.appointments, visibility.tasks, visibility.inventory, visibility.deals, allLocations, locationIds],
       )) as { rows: Array<{ id: string; kind: TimelineKind; title: string; description: string | null; status: string | null; occurred_at: Date }> };
+      const lifecycleResult = (await client.query(
+        `SELECT count(*)::int AS buying_cycle_count,
+                bool_or(status='sold') AS sold,
+                max(updated_at) AS last_activity_at
+           FROM leads WHERE organization_id=$1 AND customer_id=$2`,
+        [organizationId, customerId],
+      )) as { rows?: Array<{ buying_cycle_count: number | string; sold: boolean | null; last_activity_at: Date | null }> };
+      const lifecycle = lifecycleResult.rows?.[0];
       const appointment = appointmentResult.rows[0];
       const currentVisit = visitResult.rows[0];
       const currentDeal = dealResult.rows[0];
       const currentQuote = quoteResult.rows[0];
       const currentTrade = tradeResult.rows[0]; const currentDelivery = deliveryResult.rows[0];
+      const lifecycleSignals: CustomerLifecycleSignal[] = [
+        ...timelineResult.rows.map((row) => ({
+          id: row.id,
+          organizationId,
+          customerId,
+          kind: row.kind === "visit" ? "showroom" : row.kind === "quote" || row.kind === "trade" ? "deal" : row.kind === "vehicle" || row.kind === "task" ? "lead" : row.kind,
+          occurredAt: row.occurred_at.toISOString(),
+          ...(row.status ? { status: row.status } : {}),
+        } as CustomerLifecycleSignal)),
+        ...ownershipHistory.map((entry) => {
+          const action = entry.action.toLowerCase();
+          const kind = action.includes("service") ? "service" : action.includes("retention") ? "retention" : action.includes("repurchase") ? "repurchase" : "ownership";
+          return { id: entry.id, organizationId, customerId, kind: kind as CustomerLifecycleSignal["kind"], occurredAt: entry.occurredAt, status: entry.action };
+        }),
+      ];
+      const lifecycleProjection = deriveCustomerLifecycle({
+        organizationId,
+        customerId,
+        leadStatus: lead?.status,
+        dealStatus: currentDeal?.status,
+        deliveryStatus: currentDelivery?.status,
+        buyingCycleCount: Number(lifecycle?.buying_cycle_count ?? 0),
+        sold: lifecycle?.sold === true || lead?.status === "sold" || currentDeal?.status === "delivered",
+        signals: lifecycleSignals,
+      });
       return {
         customer: { id: customer.id, ...(customer.location_id ? { locationId: customer.location_id } : {}), displayName: customer.display_name,
           ...(customer.first_name?{firstName:customer.first_name}:{}),...(customer.last_name?{lastName:customer.last_name}:{}),
           ...(customer.email ? { email: customer.email } : {}), ...(customer.phone ? { phone: customer.phone } : {}),
           status: customer.status, createdAt: customer.created_at.toISOString(),updatedAt:customer.updated_at.toISOString() },
+        externalIdentities,
+        ownershipHistory,
+        lifecycleIntelligence: {
+          ...lifecycleProjection,
+          ...(lifecycle?.last_activity_at && !lifecycleProjection.lastActivityAt ? { lastActivityAt: lifecycle.last_activity_at.toISOString() } : {}),
+        },
         ...(lead ? { lead: { id: lead.id, source: lead.source, stage: lead.stage, status: lead.status,
           ...(lead.assigned_user_id ? { assignedUserId: lead.assigned_user_id } : {}),
           ...(lead.assigned_user_name ? { assignedUserName: lead.assigned_user_name } : {}), createdAt: lead.created_at.toISOString() } } : {}),

@@ -93,4 +93,27 @@ describe("CustomerWorkspaceReader", () => {
 
     expect(result?.quote).toMatchObject({ id: "quo_v2", version: 2, approvalStatus: "pending" });
   });
+
+  it("projects provider-neutral Mastermind identity and lifecycle evidence only after tenant-scoped customer lookup", async () => {
+    const createdAt = new Date("2026-09-04T12:00:00.000Z");
+    const query = vi.fn<DatabaseClient["query"]>(async (statement) => {
+      const sql = String(statement);
+      if (sql.includes("FROM customers WHERE")) return { rows: [{ id: "cus_identity", location_id: "loc_main", display_name: "Synthetic Customer", first_name: "Synthetic", last_name: "Customer", email: null, phone: null, status: "active", created_at: createdAt, updated_at: createdAt }] };
+      if (sql.includes("FROM external_record_mappings")) return { rows: [{ provider: "mastermind", source_record_id: "mm_123", last_synced_at: createdAt }] };
+      if (sql.includes("FROM audit_logs") && sql.includes("ownership")) return { rows: [{ id: "aud_ownership", action: "customer.ownership_changed", created_at: createdAt, correlation_id: "corr_ownership" }] };
+      if (sql.includes("FROM leads l LEFT JOIN")) return { rows: [{ id: "led_identity", source: "Website", stage: "working", status: "working", created_at: createdAt, assigned_user_id: "usr_1", assigned_user_name: "Alex Morgan" }] };
+      if (sql.includes("count(*)::int AS buying_cycle_count")) return { rows: [{ buying_cycle_count: 2, sold: false, last_activity_at: createdAt }] };
+      return { rows: [] };
+    });
+    const client: DatabaseClient = { query, release: vi.fn() };
+    const pool: DatabasePool = { connect: vi.fn().mockResolvedValue(client) };
+
+    const result = await new CustomerWorkspaceReader(pool).read("usr_identity", "org_dealerflow", "cus_identity", {
+      locationIds: ["loc_main"], communications: true, appointments: true, tasks: true, inventory: true, deals: true,
+    });
+
+    expect(result?.externalIdentities).toEqual([{ provider: "mastermind", externalId: "mm_123", lastSyncedAt: createdAt.toISOString() }]);
+    expect(result?.ownershipHistory[0]).toMatchObject({ action: "customer.ownership_changed", correlationId: "corr_ownership" });
+    expect(result?.lifecycleIntelligence).toMatchObject({ buyingCycleCount: 2, activeBuyingCycle: true, sold: false });
+  });
 });

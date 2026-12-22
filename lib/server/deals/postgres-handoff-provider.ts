@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { HandoffIntegrityError, type DealDelivery, type DeliveryEvent, type DeliveryProvider, type DeliverySession, type TradeAppraisal, type TradeEvent, type TradeProvider, type TradeSession } from "@/lib/application/deals";
-import { MASTERMIND_PROVIDER_ID, MASTERMIND_SOLD_ENROLLMENT_EVENT, mastermindEnrollmentIdempotencyKey } from "@/lib/application/integrations/connector-platform";
+import { MASTERMIND_PROVIDER_ID, MASTERMIND_SOLD_ENROLLMENT_EVENT, buildMastermindSoldCustomerEnrollmentIntent } from "@/lib/application/integrations/connector-platform";
 import { generateEntityId } from "@/lib/core/identifiers";
 import type { OrganizationScope, RequestContext } from "@/lib/platform/data";
 import type { SqlExecutor } from "@/lib/server/data";
@@ -62,15 +62,16 @@ class DeliveryDb implements DeliverySession {
     const row = resolved.rows[0];
     if (!row) throw new HandoffIntegrityError("Completed delivery is missing its customer ownership context.");
     const ownershipVersion = delivery.completedAt ?? "completed";
-    const idempotencyKey = mastermindEnrollmentIdempotencyKey({ organizationId: delivery.organizationId, customerId: row.customer_id, ownershipVersion });
-    const payload = {
+    const intent = buildMastermindSoldCustomerEnrollmentIntent({
       provider: MASTERMIND_PROVIDER_ID,
       customerId: row.customer_id,
       deliveryId: delivery.id,
       organizationId: delivery.organizationId,
       locationId: row.location_id,
       ownershipVersion,
-    };
+      requestedAt: ownershipVersion,
+    });
+    const payload: Record<string, unknown> = { ...intent };
     const requestFingerprint = `sha256:${createHash("sha256").update(JSON.stringify({ version: 1, event: MASTERMIND_SOLD_ENROLLMENT_EVENT, payload })).digest("hex")}`;
     const receiptId = `rcpt_${delivery.id}_mastermind`;
     await createReceipt(this.db, {
@@ -80,7 +81,7 @@ class DeliveryDb implements DeliverySession {
       operationId: `delivery-mastermind-enrollment:${delivery.id}`,
       operationType: MASTERMIND_SOLD_ENROLLMENT_EVENT,
       schemaVersion: 1,
-      idempotencyKey,
+      idempotencyKey: intent.idempotencyKey,
       requestFingerprint,
       actorUserId: context.actorId,
       authorizationProvenance: { actorUserId: context.actorId, organizationId: delivery.organizationId, locationId: row.location_id, capability: "deal.update", provider: MASTERMIND_PROVIDER_ID },
@@ -97,7 +98,7 @@ class DeliveryDb implements DeliverySession {
       aggregateId: row.customer_id,
       eventType: MASTERMIND_SOLD_ENROLLMENT_EVENT,
       schemaVersion: 1,
-      idempotencyKey,
+      idempotencyKey: intent.idempotencyKey,
       payload,
     });
     if (!outbox) throw new HandoffIntegrityError("Sold-customer enrollment outbox intent was not persisted.");

@@ -39,6 +39,14 @@ export function mastermindEnrollmentIdempotencyKey(input: Pick<MastermindSoldCus
   return `mastermind:sold-enrollment:${input.organizationId}:${input.customerId}:${input.ownershipVersion}`;
 }
 
+/** Builds the internal, tenant-scoped enrollment intent consumed by the outbox. */
+export function buildMastermindSoldCustomerEnrollmentIntent(input: Omit<MastermindSoldCustomerEnrollmentIntent, "idempotencyKey">): MastermindSoldCustomerEnrollmentIntent {
+  if (!input.organizationId || !input.locationId || !input.customerId || !input.deliveryId || !input.ownershipVersion) {
+    throw new Error("Sold-customer enrollment intent requires organization, location, customer, delivery and ownership scope.");
+  }
+  return { ...input, idempotencyKey: mastermindEnrollmentIdempotencyKey(input) };
+}
+
 export interface ProviderDefinition {readonly id:string;readonly displayName:string;readonly category:ProviderCategory;readonly capabilities:readonly ConnectorCapability[];readonly authentication:AuthenticationType;readonly operations:readonly ConnectorOperation[];readonly releaseStage:ConnectorReleaseStage;readonly verification:"verified-staging"|"contract-only"|"stub";readonly documentationReference?:string}
 export interface TenantIntegrationContext {readonly organizationId:string;readonly integrationId:string;readonly locationId?:string;readonly correlationId:string;readonly credentialReference?:string}
 export interface ConnectorHealth {readonly status:Extract<IntegrationStatus,"operational"|"degraded"|"failed">;readonly checkedAt:string;readonly evidence:string;readonly errorCategory?:IntegrationErrorCategory}
