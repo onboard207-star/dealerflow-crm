@@ -158,18 +158,38 @@ class FaultInjectingClient {
     });
 
     const commitPromise = this.client.query("COMMIT");
-    void commitPromise.catch(() => undefined);
+    const commitSettled = commitPromise.then(
+      () => undefined,
+      () => undefined,
+    );
     await withTimeout(acknowledgementSuppressed, "commit acknowledgement suppression");
     if (!this.witness.serverCommitConfirmed) throw new Error("server COMMIT completion was not observed before acknowledgement suppression");
+    // Do not release a client while node-postgres still has COMMIT in
+    // activeQuery/queryQueue. Waiting for settlement keeps the intentionally
+    // interrupted connection lifecycle deterministic before the wrapper marks
+    // the outcome unknown and discards the client.
+    await withTimeout(commitSettled, "COMMIT query settlement");
+    // The underlying rejection is intentionally observed above but is not
+    // copied into evidence; the wrapper's typed unknown-outcome error is the
+    // sanitized contract exposed to the acceptance report.
     throw new Error("synthetic commit acknowledgement suppressed after server-side commit");
   }
 }
 
 function withTimeout<T>(promise: Promise<T>, label: string, milliseconds = 5000): Promise<T> {
-  return Promise.race([
-    promise,
-    new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), milliseconds)),
-  ]);
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`${label} timed out`)), milliseconds);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
 }
 
 async function withTenantObserver<Result>(

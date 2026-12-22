@@ -45,6 +45,8 @@ describe("transaction foundation offline acceptance", () => {
     expect(transport).toContain("serverCommitConfirmed");
     expect(transport).toContain("acknowledgementDelivered: false");
     expect(transport).toContain("stream.destroy();");
+    expect(transport).toContain('await withTimeout(commitSettled, "COMMIT query settlement")');
+    expect(transport).toContain("clearTimeout(timer);");
   });
 
   it("retains transport subprocess diagnostics without weakening the exit gate", () => {
@@ -53,6 +55,9 @@ describe("transaction foundation offline acceptance", () => {
     expect(runner).toContain("signal: result.signal ?? null");
     expect(runner).toContain("spawnError");
     expect(runner).toContain("stderrContainsUnhandledError");
+    expect(runner).toContain('"--reporter=default"');
+    expect(runner).toContain('"--reporter=json"');
+    expect(runner).toContain("stdoutTail");
     expect(runner).toContain("&& !spawnError");
     expect(runner).toContain("&& !subprocess.stderrContainsUnhandledError");
     expect(runner).toContain('if (summary.status !== "PASS") process.exitCode = 1');

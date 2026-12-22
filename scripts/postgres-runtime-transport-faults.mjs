@@ -30,6 +30,7 @@ const result = spawnSync(process.execPath, [
   "run",
   "--config",
   "vitest.postgres-transport.config.mts",
+  "--reporter=default",
   "--reporter=json",
   "--outputFile",
   reportPath,
@@ -52,7 +53,7 @@ const subprocess = {
   signal: result.signal ?? null,
   spawnError,
   timedOut: spawnError?.code === "ETIMEDOUT",
-  stderrContainsUnhandledError: /unhandled|uncaught|ERR_UNHANDLED|Unhandled 'error' event/i.test(result.stderr ?? ""),
+  stderrContainsUnhandledError: /unhandled|uncaught|ERR_UNHANDLED|Unhandled 'error' event/i.test(`${result.stdout ?? ""}\n${result.stderr ?? ""}`),
   stdoutTail: redact(result.stdout ?? "").slice(-4000),
   stderrTail: redact(result.stderr ?? "").slice(-4000),
 };
