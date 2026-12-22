@@ -533,6 +533,13 @@
       "when": 1797381820428,
       "tag": "0075_transaction_outbox_update_rls",
       "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1797794896635,
+      "tag": "0076_notification_recipient_authorization",
+      "breakpoints": true
     }
   ]
 }
