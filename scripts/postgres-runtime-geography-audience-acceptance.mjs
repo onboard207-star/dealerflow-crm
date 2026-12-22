@@ -11,7 +11,7 @@ const evidencePath = join(process.cwd(), "geography-audience-runtime.json");
 const names = [
   "verifies migration 0077 structures, indexes and tenant RLS policies",
   "rejects cross-tenant audience reads under the restricted application role",
-  "rejects a location-scoped audience created outside the actor location",
+  "creates and activates a location-scoped audience only within the actor location",
   "requires the explicit capability for organization-wide audiences",
   "rejects a creator membership from another organization",
   "requires validated marketing consent before activation",
@@ -25,9 +25,28 @@ if (process.env.PGHOST !== "127.0.0.1" || process.env.PGDATABASE !== "dealerflow
 if (process.env.PGBOOTSTRAP_PASSWORD || process.env.PGMIGRATION_PASSWORD || process.env.PGPASSWORD) throw new Error("geography/audience acceptance cannot receive privileged credentials");
 
 rmSync(reportPath, { force: true });
-const result = spawnSync(process.execPath, [vitest, "run", "--config", "vitest.postgres-geography.config.mts", "--reporter=json", "--outputFile", reportPath], { encoding: "utf8", env: process.env, timeout: 60000 });
+const result = spawnSync(process.execPath, [vitest, "run", "--config", "vitest.postgres-geography.config.mts", "--reporter=default", "--reporter=json", "--outputFile", reportPath], { encoding: "utf8", env: process.env, timeout: 60000 });
 if (result.stdout) process.stdout.write(redact(result.stdout));
 if (result.stderr) process.stderr.write(redact(result.stderr));
+
+const spawnError = result.error
+  ? {
+    name: result.error.name ?? "Error",
+    message: redact(result.error.message ?? String(result.error)),
+    code: result.error.code ?? null,
+    errno: result.error.errno ?? null,
+    syscall: result.error.syscall ?? null,
+  }
+  : null;
+const subprocess = {
+  exitStatus: Number.isInteger(result.status) ? result.status : null,
+  signal: result.signal ?? null,
+  spawnError,
+  timedOut: spawnError?.code === "ETIMEDOUT",
+  stderrContainsUnhandledError: /unhandled|uncaught|ERR_UNHANDLED|Unhandled 'error' event/i.test(`${result.stdout ?? ""}\n${result.stderr ?? ""}`),
+  stdoutTail: redact(result.stdout ?? "").slice(-4000),
+  stderrTail: redact(result.stderr ?? "").slice(-4000),
+};
 
 let summary;
 let reportError;
@@ -42,7 +61,13 @@ try {
 
 const raw = summary ?? { ...summarizeVitestReport({ testResults: [] }), scenarioNames: [], scenarioResults: [] };
 const evidence = {
-  status: result.status === 0 && !reportError ? "PASS" : "FAIL",
+  status: result.status === 0
+    && !result.signal
+    && !spawnError
+    && !subprocess.stderrContainsUnhandledError
+    && !reportError
+    ? "PASS"
+    : "FAIL",
   livePostgres: true,
   actualRestrictedApplicationRole: true,
   expectedTests,
@@ -56,6 +81,7 @@ const evidence = {
   failedTests: raw.failedTests ?? 0,
   skippedTests: raw.skippedTests ?? 0,
   reportError: reportError ?? null,
+  subprocess,
   boundedTimeouts: true,
   disposableTarget: true,
 };

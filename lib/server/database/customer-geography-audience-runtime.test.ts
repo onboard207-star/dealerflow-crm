@@ -103,9 +103,11 @@ describe("Batch 09C customer geography and audience acceptance", () => {
     });
   }, 15000);
 
-  it("rejects a location-scoped audience created outside the actor location", async () => {
-    await createAudience(alpha, "aud_batch09c_geo_location_boundary");
+  it("creates and activates a location-scoped audience only within the actor location", async () => {
+    const created = await createAudience(alpha, "aud_batch09c_geo_location_boundary");
+    expect(created.active).toBe(false);
     await expect(repository(alpha).activateAudience("aud_batch09c_geo_location_boundary", { organizationId: alpha.organizationId, actorLocationId: "loc_batch09b_alpha_secondary", capabilities: [], consentValidated: true })).rejects.toThrow("actor location scope");
+    await expect(repository(alpha).activateAudience("aud_batch09c_geo_location_boundary", { organizationId: alpha.organizationId, actorLocationId: alpha.locationId, capabilities: [], consentValidated: true })).resolves.toMatchObject({ active: true, scope: "location", locationId: alpha.locationId });
   }, 15000);
 
   it("requires the explicit capability for organization-wide audiences", async () => {
@@ -114,6 +116,7 @@ describe("Batch 09C customer geography and audience acceptance", () => {
     const created = await actor.createAudience({ audienceId: "aud_batch09c_geo_org_allowed", scope: "organization", audienceKey: "aud_batch09c_geo_org_allowed", version: 1, rule: {}, active: true }, { capabilities: ["marketing.audience.organization"] });
     audienceIds.add(created.audienceId);
     expect(created.active).toBe(false);
+    await expect(actor.activateAudience(created.audienceId, { organizationId: alpha.organizationId, capabilities: ["marketing.audience.organization"], consentValidated: true })).resolves.toMatchObject({ active: true, scope: "organization" });
   }, 15000);
 
   it("rejects a creator membership from another organization", async () => {
@@ -134,6 +137,8 @@ describe("Batch 09C customer geography and audience acceptance", () => {
     const customer = { geography: { organizationId: alpha.organizationId, customerId: customers.alpha, locationId: alpha.locationId, postalCode: "02108", countryCode: "US" }, lifecycle: "engaged", consent: { organizationId: alpha.organizationId, customerId: customers.alpha, locationId: alpha.locationId, purpose: "marketing" as const, granted: true } };
     const actor = repository(alpha);
     const activation = { organizationId: alpha.organizationId, actorLocationId: alpha.locationId, capabilities: [], consentValidated: true };
+    expect(await actor.projectMembers("aud_batch09c_geo_dedupe", [customer], activation)).toEqual({ inserted: 0, skipped: 0 });
+    await expect(actor.activateAudience("aud_batch09c_geo_dedupe", activation)).resolves.toMatchObject({ active: true });
     expect(await actor.projectMembers("aud_batch09c_geo_dedupe", [customer], activation)).toEqual({ inserted: 1, skipped: 0 });
     expect(await actor.projectMembers("aud_batch09c_geo_dedupe", [customer], activation)).toEqual({ inserted: 0, skipped: 1 });
     await inTenant(alpha, async (client) => {

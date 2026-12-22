@@ -31,4 +31,20 @@ describe("customer geography and audience migration 0077", () => {
     expect(journal.entries.at(-1)).toMatchObject({ idx: 77, tag: "0077_customer_geography_audiences" });
     expect(readFileSync(resolve(root, "docs/engineering/DRIZZLE_SNAPSHOT_RECONCILIATION_0072_0074.md"), "utf8")).toContain("no corresponding snapshot files");
   });
+
+  it("keeps geography acceptance mandatory and preserves sanitized subprocess diagnostics", () => {
+    const runtime = readFileSync(resolve(root, "lib/server/database/customer-geography-audience-runtime.test.ts"), "utf8");
+    const wrapper = readFileSync(resolve(root, "scripts/postgres-runtime-geography-audience-acceptance.mjs"), "utf8");
+    expect(runtime).toContain('expect(await actor.projectMembers("aud_batch09c_geo_dedupe", [customer], activation)).toEqual({ inserted: 0, skipped: 0 });');
+    expect(runtime.indexOf('projectMembers("aud_batch09c_geo_dedupe"')).toBeLessThan(runtime.indexOf('activateAudience("aud_batch09c_geo_dedupe"'));
+    expect(wrapper).toContain('"--reporter=default"');
+    expect(wrapper).toContain('"--reporter=json"');
+    expect(wrapper).toContain("exitStatus: Number.isInteger(result.status)");
+    expect(wrapper).toContain("signal: result.signal ?? null");
+    expect(wrapper).toContain("spawnError");
+    expect(wrapper).toContain("stdoutTail");
+    expect(wrapper).toContain("stderrTail");
+    expect(wrapper).toContain("scenarioResults");
+    expect(wrapper).toContain("&& !subprocess.stderrContainsUnhandledError");
+  });
 });
