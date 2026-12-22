@@ -44,6 +44,18 @@ describe("transaction foundation offline acceptance", () => {
     expect(transport).toContain("messageType === \"C\"");
     expect(transport).toContain("serverCommitConfirmed");
     expect(transport).toContain("acknowledgementDelivered: false");
+    expect(transport).toContain("stream.destroy();");
+  });
+
+  it("retains transport subprocess diagnostics without weakening the exit gate", () => {
+    const runner = readFileSync(resolve(process.cwd(), "scripts/postgres-runtime-transport-faults.mjs"), "utf8");
+    expect(runner).toContain("exitStatus: Number.isInteger(result.status)");
+    expect(runner).toContain("signal: result.signal ?? null");
+    expect(runner).toContain("spawnError");
+    expect(runner).toContain("stderrContainsUnhandledError");
+    expect(runner).toContain("&& !spawnError");
+    expect(runner).toContain("&& !subprocess.stderrContainsUnhandledError");
+    expect(runner).toContain('if (summary.status !== "PASS") process.exitCode = 1');
   });
 
   it("records the R44-01 helper grant as a least-privilege additive migration", () => {

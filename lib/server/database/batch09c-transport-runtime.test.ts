@@ -134,7 +134,11 @@ class FaultInjectingClient {
           if (messageType === "C" && payload.subarray(0, -1).toString("utf8") === "COMMIT") {
             this.witness.serverCommitConfirmed = true;
             cleanup();
-            stream.destroy(new Error("synthetic commit acknowledgement suppression"));
+            // The COMMIT completion frame has already proven the server-side
+            // commit. Close the socket without emitting a second unhandled
+            // stream error; the wrapper receives the explicit unknown-outcome
+            // error below while the underlying COMMIT rejection is caught.
+            stream.destroy();
             resolve();
             return;
           }

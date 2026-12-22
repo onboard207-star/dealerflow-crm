@@ -38,6 +38,25 @@ const result = spawnSync(process.execPath, [
 if (result.stdout) process.stdout.write(redact(result.stdout));
 if (result.stderr) process.stderr.write(redact(result.stderr));
 
+const spawnError = result.error
+  ? {
+    name: result.error.name ?? "Error",
+    message: redact(result.error.message ?? String(result.error)),
+    code: result.error.code ?? null,
+    errno: result.error.errno ?? null,
+    syscall: result.error.syscall ?? null,
+  }
+  : null;
+const subprocess = {
+  exitStatus: Number.isInteger(result.status) ? result.status : null,
+  signal: result.signal ?? null,
+  spawnError,
+  timedOut: spawnError?.code === "ETIMEDOUT",
+  stderrContainsUnhandledError: /unhandled|uncaught|ERR_UNHANDLED|Unhandled 'error' event/i.test(result.stderr ?? ""),
+  stdoutTail: redact(result.stdout ?? "").slice(-4000),
+  stderrTail: redact(result.stderr ?? "").slice(-4000),
+};
+
 let reportSummary;
 let rawReportSummary;
 let reportError;
@@ -60,7 +79,13 @@ try {
 }
 
 const summary = {
-  status: result.status === 0 && !reportError ? "PASS" : "FAIL",
+  status: result.status === 0
+    && !result.signal
+    && !spawnError
+    && !subprocess.stderrContainsUnhandledError
+    && !reportError
+    ? "PASS"
+    : "FAIL",
   livePostgres: true,
   actualApplicationService: true,
   actualProviderTransaction: true,
@@ -84,6 +109,7 @@ const summary = {
   scenarioResults: reportSummary?.scenarioResults ?? rawReportSummary?.scenarioResults ?? [],
   mandatoryScenariosVerified: Boolean(reportSummary && reportSummary.totalTests === expected.tests && reportSummary.passedTests === expected.tests && reportSummary.failedTests === 0 && reportSummary.skippedTests === 0 && reportSummary.scenarioResults?.length === expected.tests),
   reportError: reportError ?? null,
+  subprocess,
   boundedTimeouts: true,
   disposableTarget: true,
 };
