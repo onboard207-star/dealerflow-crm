@@ -1,7 +1,8 @@
-import { existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
+import { redact, readVitestReport, summarizeVitestReport, validateVitestReport, writeRuntimeEvidence } from "./postgres-runtime-report.mjs";
 
 const expected = { host: "127.0.0.1", database: "dealerflow_test", tests: 3 };
 
@@ -34,36 +35,59 @@ const result = spawnSync(process.execPath, [
   reportPath,
 ], { encoding: "utf8", env: process.env, timeout: 40000 });
 
-if (result.stdout) process.stdout.write(result.stdout);
-if (result.stderr) process.stderr.write(result.stderr);
+if (result.stdout) process.stdout.write(redact(result.stdout));
+if (result.stderr) process.stderr.write(redact(result.stderr));
 
-let report = {};
-if (existsSync(reportPath)) {
-  try { report = JSON.parse(readFileSync(reportPath, "utf8")); } catch { /* process status remains authoritative */ }
+let reportSummary;
+let rawReportSummary;
+let reportError;
+try {
+  const report = readVitestReport(reportPath);
+  rawReportSummary = summarizeVitestReport(report);
+  reportSummary = validateVitestReport(report, {
+    suite: "transport fault acceptance",
+    expectedTests: expected.tests,
+    expectedNames: [
+      "distinguishes a confirmed pre-COMMIT rollback from an interrupted connection and confirms no durable lead-intake writes",
+      "classifies a suppressed COMMIT acknowledgement as unknown and reconciles the durable lead intake",
+      "rejects unauthorized and cross-tenant receipt reconciliation on a restricted connection",
+    ],
+  });
+} catch (error) {
+  reportError = redact(error instanceof Error ? error.message : String(error));
+} finally {
   rmSync(reportPath, { force: true });
 }
 
-const completeReport = [report.numTotalTests, report.numPassedTests, report.numFailedTests, report.numPendingTests]
-  .every((value) => Number.isInteger(value));
 const summary = {
-  status: result.status === 0 && completeReport && report.numTotalTests === expected.tests && report.numPassedTests === expected.tests && report.numFailedTests === 0 && report.numPendingTests === 0 ? "PASS" : "FAIL",
+  status: result.status === 0 && !reportError ? "PASS" : "FAIL",
   livePostgres: true,
   actualApplicationService: true,
   actualProviderTransaction: true,
   scenarios: [
-    "connection interruption before COMMIT rolls back lead, customer, task, appointment, audit and receipt writes",
+    "confirmed rollback and pre-COMMIT connection interruption leave lead, customer, task, appointment, audit and receipt writes non-durable",
     "suppressed COMMIT acknowledgement is classified as TransactionCommitUnknownError and reconciled on a fresh connection",
     "same-key replay, changed-payload conflict and unauthorized/cross-tenant reconciliation are enforced",
   ],
   expectedTests: expected.tests,
-  totalTests: report.numTotalTests ?? 0,
-  passedTests: report.numPassedTests ?? 0,
-  failedTests: report.numFailedTests ?? 0,
-  skippedTests: report.numPendingTests ?? 0,
+  totalTests: reportSummary?.totalTests ?? rawReportSummary?.totalTests ?? 0,
+  passedTests: reportSummary?.passedTests ?? rawReportSummary?.passedTests ?? 0,
+  failedTests: reportSummary?.failedTests ?? rawReportSummary?.failedTests ?? 0,
+  skippedTests: reportSummary?.skippedTests ?? rawReportSummary?.skippedTests ?? 0,
+  mandatoryScenarioCount: expected.tests,
+  expectedScenarioNames: [
+    "distinguishes a confirmed pre-COMMIT rollback from an interrupted connection and confirms no durable lead-intake writes",
+    "classifies a suppressed COMMIT acknowledgement as unknown and reconciles the durable lead intake",
+    "rejects unauthorized and cross-tenant receipt reconciliation on a restricted connection",
+  ],
+  executedScenarioNames: reportSummary?.scenarioNames ?? rawReportSummary?.scenarioNames ?? [],
+  scenarioResults: reportSummary?.scenarioResults ?? rawReportSummary?.scenarioResults ?? [],
+  mandatoryScenariosVerified: Boolean(reportSummary && reportSummary.totalTests === expected.tests && reportSummary.passedTests === expected.tests && reportSummary.failedTests === 0 && reportSummary.skippedTests === 0 && reportSummary.scenarioResults?.length === expected.tests),
+  reportError: reportError ?? null,
   boundedTimeouts: true,
   disposableTarget: true,
 };
-writeFileSync(evidencePath, `${JSON.stringify(summary)}\n`, "utf8");
+writeRuntimeEvidence(evidencePath, summary);
 console.log(JSON.stringify(summary));
 
 if (summary.status !== "PASS") process.exitCode = 1;

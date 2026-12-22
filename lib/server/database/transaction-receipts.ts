@@ -21,6 +21,8 @@ export interface ReceiptReconciliationActor {
   userId: string; organizationId: string; locationIds: readonly string[]; capabilities: readonly string[];
 }
 
+const ORGANIZATION_RECONCILIATION_CAPABILITY = "transaction.receipt.reconcile.organization";
+
 export class ReceiptConflictError extends Error {
   constructor(message = "Idempotency key conflicts with a different request fingerprint.") {
     super(message); this.name = "ReceiptConflictError";
@@ -71,14 +73,18 @@ export async function reconcileReceipt(
   evidence: Record<string, unknown>,
 ) {
   if (!actor.capabilities.includes("transaction.receipt.reconcile")) throw new Error("Receipt reconciliation capability is required.");
+  const organizationWide = actor.locationIds.length === 0;
+  if (organizationWide && !actor.capabilities.includes(ORGANIZATION_RECONCILIATION_CAPABILITY)) {
+    throw new Error("Organization-wide receipt reconciliation capability is required.");
+  }
   await lockReceiptOperation(db, actor.organizationId, operationId);
   const result = await db.query<Record<string, unknown>>(
     `UPDATE transaction_receipts SET outcome='reconciled', reconciliation_status='resolved', committed_evidence=$3, reconciled_at=now()
      WHERE organization_id=$1 AND operation_id=$2 AND outcome='unknown' AND reconciliation_status='pending'
        AND actor_user_id=$5
        AND EXISTS (SELECT 1 FROM organization_memberships m WHERE m.organization_id=$1 AND m.user_id=$5 AND m.status='active')
-       AND (location_id IS NULL OR location_id = ANY($4::text[])) RETURNING *`,
-    [actor.organizationId, operationId, JSON.stringify(evidence), actor.locationIds, actor.userId],
+       AND ((location_id IS NOT NULL AND location_id = ANY($4::text[])) OR (location_id IS NULL AND $6::boolean)) RETURNING *`,
+    [actor.organizationId, operationId, JSON.stringify(evidence), actor.locationIds, actor.userId, organizationWide],
   );
   if (!result.rows[0]) throw new Error("Receipt is absent, already resolved, or outside the actor scope.");
   return result.rows[0];

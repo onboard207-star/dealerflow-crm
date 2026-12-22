@@ -1,10 +1,11 @@
-import { Pool } from "pg";
+import { Pool, type PoolClient } from "pg";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { LeadIntakeIntegrityError, LeadIntakeService, type LeadIntakeRequest } from "@/lib/application/leads";
 import type { AuthorizationActor } from "@/lib/platform/auth";
+import type { SqlExecutor } from "@/lib/server/data";
 import { PostgresCRMDataProvider } from "@/lib/server/data/postgres-crm-provider";
-import { reconcileReceipt } from "@/lib/server/database/transaction-receipts";
+import { createReceipt, reconcileReceipt } from "@/lib/server/database/transaction-receipts";
 import { TransactionCommitUnknownError } from "@/lib/server/database/tenant-transaction";
 
 const authorized = process.env.CI === "true"
@@ -33,23 +34,63 @@ const actor: AuthorizationActor = {
 
 afterAll(async () => pool.end());
 
-type FaultMode = "before-commit" | "suppress-commit-ack";
+type FaultMode = "before-commit" | "confirmed-rollback" | "suppress-commit-ack";
+type FaultWitness = {
+  mode: FaultMode;
+  commitSent: boolean;
+  serverCommitConfirmed: boolean;
+  acknowledgementDelivered: boolean;
+  operationFailureInjected: boolean;
+  rollbackAttempted: boolean;
+  rollbackConfirmed: boolean;
+};
 
 class FaultInjectingPool {
   readonly releaseReasons: unknown[] = [];
+  readonly witnesses: FaultWitness[] = [];
 
   constructor(private readonly base: Pool, private readonly mode: FaultMode) {}
 
   async connect() {
     const client = await this.base.connect();
-    return new FaultInjectingClient(client, this.mode, this.releaseReasons);
+    return new FaultInjectingClient(client, this.mode, this.releaseReasons, this.witnesses);
   }
 }
 
 class FaultInjectingClient {
-  constructor(private readonly client: any, private readonly mode: FaultMode, private readonly releaseReasons: unknown[]) {}
+  constructor(
+    private readonly client: any,
+    private readonly mode: FaultMode,
+    private readonly releaseReasons: unknown[],
+    private readonly witnesses: FaultWitness[],
+  ) {
+    this.witness = {
+      mode,
+      commitSent: false,
+      serverCommitConfirmed: false,
+      acknowledgementDelivered: false,
+      operationFailureInjected: false,
+      rollbackAttempted: false,
+      rollbackConfirmed: false,
+    };
+    witnesses.push(this.witness);
+  }
+
+  private readonly witness: FaultWitness;
 
   query(text: string, values?: readonly unknown[]) {
+    const normalized = text.trim().toUpperCase();
+    if (normalized === "ROLLBACK") {
+      this.witness.rollbackAttempted = true;
+      return Promise.resolve(this.client.query(text, values)).then((result: unknown) => {
+        this.witness.rollbackConfirmed = true;
+        return result;
+      });
+    }
+    if (this.mode === "confirmed-rollback" && normalized.includes("INSERT INTO LEAD_INTAKE_RECORDS")) {
+      this.witness.operationFailureInjected = true;
+      throw new Error("synthetic lead-intake failure before COMMIT");
+    }
     if (text.trim().toUpperCase() === "COMMIT") return this.commitWithFault();
     return this.client.query(text, values);
   }
@@ -68,26 +109,54 @@ class FaultInjectingClient {
       throw new Error("synthetic connection interruption before COMMIT");
     }
 
-    let serverResponseObserved = false;
+    this.witness.commitSent = true;
     const acknowledgementSuppressed = new Promise<void>((resolve, reject) => {
-      const onData = () => {
-        serverResponseObserved = true;
+      let buffer = Buffer.alloc(0);
+      const cleanup = () => {
+        stream.removeListener("data", onData);
         stream.removeListener("error", onError);
-        stream.destroy(new Error("synthetic commit acknowledgement suppression"));
-        resolve();
+        stream.removeListener("end", onEnd);
+      };
+      const onData = (chunk: Buffer) => {
+        buffer = Buffer.concat([buffer, Buffer.from(chunk)]);
+        while (buffer.length >= 5) {
+          const messageLength = buffer.readInt32BE(1);
+          if (messageLength < 4) {
+            cleanup();
+            reject(new Error("invalid PostgreSQL protocol frame while waiting for COMMIT"));
+            return;
+          }
+          const frameLength = 1 + messageLength;
+          if (buffer.length < frameLength) return;
+          const messageType = String.fromCharCode(buffer[0]!);
+          const payload = buffer.subarray(5, frameLength);
+          buffer = buffer.subarray(frameLength);
+          if (messageType === "C" && payload.subarray(0, -1).toString("utf8") === "COMMIT") {
+            this.witness.serverCommitConfirmed = true;
+            cleanup();
+            stream.destroy(new Error("synthetic commit acknowledgement suppression"));
+            resolve();
+            return;
+          }
+        }
       };
       const onError = (error: Error) => {
-        stream.removeListener("data", onData);
+        cleanup();
         reject(error);
       };
-      stream.prependOnceListener("data", onData);
+      const onEnd = () => {
+        cleanup();
+        reject(new Error("PostgreSQL connection ended before COMMIT confirmation"));
+      };
+      stream.prependListener("data", onData);
       stream.once("error", onError);
+      stream.once("end", onEnd);
     });
 
     const commitPromise = this.client.query("COMMIT");
     void commitPromise.catch(() => undefined);
     await withTimeout(acknowledgementSuppressed, "commit acknowledgement suppression");
-    if (!serverResponseObserved) throw new Error("server commit response was not observed before acknowledgement suppression");
+    if (!this.witness.serverCommitConfirmed) throw new Error("server COMMIT completion was not observed before acknowledgement suppression");
     throw new Error("synthetic commit acknowledgement suppressed after server-side commit");
   }
 }
@@ -97,6 +166,29 @@ function withTimeout<T>(promise: Promise<T>, label: string, milliseconds = 5000)
     promise,
     new Promise<T>((_, reject) => setTimeout(() => reject(new Error(`${label} timed out`)), milliseconds)),
   ]);
+}
+
+async function withTenantObserver<Result>(
+  organization = organizationId,
+  user = userId,
+  operation: (client: PoolClient) => Promise<Result>,
+): Promise<Result> {
+  const client = await withTimeout(pool.connect(), "fresh observer connection");
+  try {
+    await client.query("BEGIN");
+    await client.query(
+      "SELECT set_config('app.organization_id',$1,true), set_config('app.user_id',$2,true)",
+      [organization, user],
+    );
+    const result = await operation(client);
+    await client.query("COMMIT");
+    return result;
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => undefined);
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 function requestFor(key: string, message = "Please contact this synthetic lead."): LeadIntakeRequest {
@@ -127,9 +219,8 @@ function requestFor(key: string, message = "Please contact this synthetic lead."
   };
 }
 
-async function countsFor(key: string) {
-  const client = await withTimeout(pool.connect(), "fresh verification connection");
-  try {
+async function countsFor(key: string, organization = organizationId) {
+  return withTenantObserver(organization, userId, async (client) => {
     const result = await client.query<{
       customers: number;
       leads: number;
@@ -138,6 +229,7 @@ async function countsFor(key: string) {
       intakes: number;
       audits: number;
       receipts: number;
+      outbox: number;
     }>(
       `SELECT
          (SELECT count(*)::int FROM customers WHERE organization_id=$1 AND normalized_email=$2) AS customers,
@@ -146,18 +238,16 @@ async function countsFor(key: string) {
          (SELECT count(*)::int FROM appointments WHERE organization_id=$1 AND idempotency_key=$5) AS appointments,
          (SELECT count(*)::int FROM lead_intake_records WHERE organization_id=$1 AND idempotency_key=$3) AS intakes,
          (SELECT count(*)::int FROM audit_logs WHERE organization_id=$1 AND correlation_id=$6) AS audits,
-         (SELECT count(*)::int FROM transaction_receipts WHERE organization_id=$1 AND idempotency_key=$3) AS receipts`,
-      [organizationId, `${key}@example.invalid`, key, `${key}:follow-up`, `${key}:appointment`, `corr_${key}`],
+         (SELECT count(*)::int FROM transaction_receipts WHERE organization_id=$1 AND idempotency_key=$3) AS receipts,
+         (SELECT count(*)::int FROM transaction_outbox WHERE organization_id=$1 AND idempotency_key=$3) AS outbox`,
+      [organization, `${key}@example.invalid`, key, `${key}:follow-up`, `${key}:appointment`, `corr_${key}`],
     );
     return result.rows[0];
-  } finally {
-    client.release();
-  }
+  });
 }
 
-async function receiptFor(key: string) {
-  const client = await withTimeout(pool.connect(), "fresh receipt reconciliation connection");
-  try {
+async function receiptFor(key: string, organization = organizationId) {
+  return withTenantObserver(organization, userId, async (client) => {
     const result = await client.query<{
       organization_id: string;
       location_id: string;
@@ -172,12 +262,40 @@ async function receiptFor(key: string) {
          FROM transaction_receipts
         WHERE organization_id=$1 AND idempotency_key=$2
         LIMIT 1`,
-      [organizationId, key],
+      [organization, key],
     );
     return result.rows[0] ?? null;
-  } finally {
-    client.release();
+  });
+}
+
+async function seedUnknownReceipt(organization: string, location: string, user: string, key: string) {
+  const operationId = `seed:${key}`;
+  await withTenantObserver(organization, user, (client) => createReceipt(client as unknown as SqlExecutor, {
+    receiptId: `rcpt_${key}`,
+    organizationId: organization,
+    locationId: location,
+    operationId,
+    operationType: "transport.reconciliation",
+    schemaVersion: 1,
+    idempotencyKey: key,
+    requestFingerprint: `sha256:${"a".repeat(64)}`,
+    actorUserId: user,
+    authorizationProvenance: { capability: "transaction.receipt.reconcile", synthetic: true },
+    entityType: "transport_acceptance",
+    entityId: key,
+    outcome: "unknown",
+  }));
+  return { operationId };
+}
+
+async function waitForDurableCount(key: string, predicate: (counts: Awaited<ReturnType<typeof countsFor>>) => boolean) {
+  const deadline = Date.now() + 5000;
+  let latest = await countsFor(key);
+  while (!predicate(latest) && Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    latest = await countsFor(key);
   }
+  return latest;
 }
 
 let lastFaultPool: FaultInjectingPool | undefined;
@@ -194,14 +312,21 @@ function providerFor(mode?: FaultMode) {
 }
 
 describe("Batch 09C real application transport fault acceptance", () => {
-  it("rolls back the actual lead intake when the connection is interrupted before COMMIT", async () => {
+  it("distinguishes a confirmed pre-COMMIT rollback from an interrupted connection and confirms no durable lead-intake writes", async () => {
     const key = `transport-before-${Date.now()}`;
     const service = new LeadIntakeService(providerFor("before-commit"));
 
     await expect(service.intake(requestFor(key))).rejects.toBeInstanceOf(TransactionCommitUnknownError);
     expect(lastFaultPool?.releaseReasons[0]).toBeInstanceOf(TransactionCommitUnknownError);
+    expect(lastFaultPool?.witnesses[0]).toMatchObject({ mode: "before-commit", commitSent: false, serverCommitConfirmed: false, acknowledgementDelivered: false, rollbackAttempted: false, rollbackConfirmed: false });
     const counts = await countsFor(key);
-    expect(counts).toEqual({ customers: 0, leads: 0, tasks: 0, appointments: 0, intakes: 0, audits: 0, receipts: 0 });
+    expect(counts).toEqual({ customers: 0, leads: 0, tasks: 0, appointments: 0, intakes: 0, audits: 0, receipts: 0, outbox: 0 });
+
+    const rollbackKey = `transport-rollback-${Date.now()}`;
+    const rollbackPool = providerFor("confirmed-rollback");
+    await expect(new LeadIntakeService(rollbackPool).intake(requestFor(rollbackKey))).rejects.not.toBeInstanceOf(TransactionCommitUnknownError);
+    expect(lastFaultPool?.witnesses[0]).toMatchObject({ mode: "confirmed-rollback", commitSent: false, serverCommitConfirmed: false, acknowledgementDelivered: false, operationFailureInjected: true, rollbackAttempted: true, rollbackConfirmed: true });
+    expect(await countsFor(rollbackKey)).toEqual({ customers: 0, leads: 0, tasks: 0, appointments: 0, intakes: 0, audits: 0, receipts: 0, outbox: 0 });
   }, 15000);
 
   it("classifies a suppressed COMMIT acknowledgement as unknown and reconciles the durable lead intake", async () => {
@@ -211,13 +336,15 @@ describe("Batch 09C real application transport fault acceptance", () => {
 
     await expect(service.intake(request)).rejects.toBeInstanceOf(TransactionCommitUnknownError);
     expect(lastFaultPool?.releaseReasons[0]).toBeInstanceOf(TransactionCommitUnknownError);
-    const committed = await countsFor(key);
+    expect(lastFaultPool?.witnesses[0]).toEqual({ mode: "suppress-commit-ack", commitSent: true, serverCommitConfirmed: true, acknowledgementDelivered: false });
+    const committed = await waitForDurableCount(key, (counts) => counts.receipts === 1);
     expect(committed?.customers).toBe(1);
     expect(committed?.leads).toBe(1);
     expect(committed?.tasks).toBe(1);
     expect(committed?.appointments).toBe(1);
     expect(committed?.intakes).toBe(1);
     expect(committed?.receipts).toBe(1);
+    expect(committed?.outbox).toBe(1);
     expect(committed?.audits).toBeGreaterThanOrEqual(5);
     const receipt = await receiptFor(key);
     expect(receipt).toMatchObject({
@@ -240,13 +367,20 @@ describe("Batch 09C real application transport fault acceptance", () => {
   }, 20000);
 
   it("rejects unauthorized and cross-tenant receipt reconciliation on a restricted connection", async () => {
-    const client = await withTimeout(pool.connect(), "reconciliation connection");
-    try {
-      await client.query("SELECT set_config('app.organization_id',$1,true), set_config('app.user_id',$2,true)", [organizationId, userId]);
-      await expect(reconcileReceipt(client, { userId, organizationId, locationIds: [locationId], capabilities: [] }, "missing-operation", {})).rejects.toThrow("capability");
-      await expect(reconcileReceipt(client, { userId, organizationId: "org_batch09b_beta", locationIds: ["loc_batch09b_beta"], capabilities: ["transaction.receipt.reconcile"] }, "missing-operation", {})).rejects.toThrow("absent");
-    } finally {
-      client.release();
-    }
+    const key = `transport-reconcile-${Date.now()}`;
+    const receipt = await seedUnknownReceipt(organizationId, locationId, userId, key);
+    expect(receipt.operationId).toBe(`seed:${key}`);
+    await withTenantObserver(organizationId, userId, async (client) => {
+      await expect(reconcileReceipt(client, { userId, organizationId, locationIds: [locationId], capabilities: [] }, receipt.operationId, {})).rejects.toThrow("capability");
+    });
+    const foreign = await seedUnknownReceipt("org_batch09b_beta", "loc_batch09b_beta", "usr_batch09b_beta", `${key}-foreign`);
+    await withTenantObserver(organizationId, userId, async (client) => {
+      await expect(reconcileReceipt(client, { userId, organizationId, locationIds: [locationId], capabilities: ["transaction.receipt.reconcile"] }, foreign.operationId, {})).rejects.toThrow("absent");
+    });
+    const secondary = await seedUnknownReceipt(organizationId, "loc_batch09b_alpha_secondary", userId, `${key}-secondary`);
+    await withTenantObserver(organizationId, userId, async (client) => {
+      await expect(reconcileReceipt(client, { userId, organizationId, locationIds: [locationId], capabilities: ["transaction.receipt.reconcile"] }, secondary.operationId, {})).rejects.toThrow("absent");
+    });
+    expect(foreign.operationId).toBe(`seed:${key}-foreign`);
   }, 10000);
 });

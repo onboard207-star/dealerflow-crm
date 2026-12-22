@@ -135,6 +135,68 @@ jobs:
           set -o pipefail
           node scripts/render-migrate.mjs 2>&1 | tee migration.log
 
+      - name: Verify notification helper owner and grant authority
+        id: verify_notification_grant_authority
+        if: always()
+        env:
+          PGPASSWORD: ${{ env.PGBOOTSTRAP_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test "$PGHOST" = "127.0.0.1"
+          test "$PGDATABASE" = "dealerflow_test"
+          psql -h "$PGHOST" -p "$PGPORT" -U "$PGBOOTSTRAP_USER" -d "$PGDATABASE" \
+            -v ON_ERROR_STOP=1 <<'SQL'
+          DO $$
+          DECLARE
+            helper_oid oid;
+            helper_owner text;
+            helper_security_definer boolean;
+            helper_config text[];
+          BEGIN
+            helper_oid := to_regprocedure('public.notification_recipient_is_active(text,text,text)');
+            IF helper_oid IS NULL THEN
+              RAISE EXCEPTION 'notification recipient authorization helper is missing';
+            END IF;
+
+            SELECT pg_get_userbyid(p.proowner), p.prosecdef, p.proconfig
+              INTO helper_owner, helper_security_definer, helper_config
+              FROM pg_proc p
+             WHERE p.oid = helper_oid;
+
+            IF helper_owner <> 'migration_executor' THEN
+              RAISE EXCEPTION 'notification helper owner is not migration_executor';
+            END IF;
+            IF NOT helper_security_definer THEN
+              RAISE EXCEPTION 'notification helper is not SECURITY DEFINER';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1
+                FROM unnest(COALESCE(helper_config, ARRAY[]::text[])) AS setting(value)
+               WHERE setting.value = 'search_path=pg_catalog'
+            ) THEN
+              RAISE EXCEPTION 'notification helper search_path is not restricted to pg_catalog';
+            END IF;
+            IF NOT has_function_privilege('migration_executor', helper_oid, 'EXECUTE') THEN
+              RAISE EXCEPTION 'migration_executor lacks notification helper EXECUTE authority';
+            END IF;
+            IF NOT has_function_privilege('dealerflow_app', helper_oid, 'EXECUTE') THEN
+              RAISE EXCEPTION 'dealerflow_app lacks notification helper EXECUTE authority';
+            END IF;
+            IF NOT EXISTS (
+              SELECT 1
+                FROM pg_roles
+               WHERE rolname = 'dealerflow_app'
+                 AND NOT rolsuper
+                 AND NOT rolcreaterole
+                 AND NOT rolcreatedb
+                 AND NOT rolbypassrls
+            ) THEN
+              RAISE EXCEPTION 'dealerflow_app is missing or has elevated attributes';
+            END IF;
+          END
+          $$;
+          SQL
+
       - name: Revoke temporary migration database create privilege
         id: revoke_migration_create
         if: always()
@@ -459,6 +521,7 @@ jobs:
         run: |
           test "${{ steps.migrate.outcome }}" = success
           test "${{ steps.tests.outcome }}" = success
+          test "${{ steps.verify_notification_grant_authority.outcome }}" = success
           test "${{ steps.revoke_migration_create.outcome }}" = success
           test "${{ steps.verify_migration_privileges.outcome }}" = success
           test "${{ steps.evidence.outcome }}" = success
@@ -472,3 +535,27 @@ jobs:
           test "${{ steps.grant_application_dml.outcome }}" = success
           test "${{ steps.runtime_fixture_cleanup.outcome }}" = success
           test ! -s integration-evidence/diagnostic-failures.txt
+          node <<'NODE'
+          const fs = require('fs');
+          const requirements = [
+            ['integration-evidence/transport-fault-runtime.json', 3],
+            ['integration-evidence/outbox-runtime.json', 5],
+          ];
+          for (const [file, expected] of requirements) {
+            const evidence = JSON.parse(fs.readFileSync(file, 'utf8'));
+            if (evidence.status !== 'PASS'
+              || evidence.livePostgres !== true
+              || evidence.mandatoryScenariosVerified !== true
+              || evidence.expectedTests !== expected
+              || evidence.totalTests !== expected
+              || evidence.passedTests !== expected
+              || evidence.failedTests !== 0
+              || evidence.skippedTests !== 0
+              || !Array.isArray(evidence.scenarioResults)
+              || evidence.scenarioResults.length !== expected
+              || !Array.isArray(evidence.executedScenarioNames)
+              || evidence.executedScenarioNames.length !== expected) {
+              throw new Error(`Incomplete mandatory runtime evidence: ${file}`);
+            }
+          }
+          NODE

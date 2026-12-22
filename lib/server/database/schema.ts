@@ -1,4 +1,5 @@
 import {
+  bigint,
   boolean,
   check,
   foreignKey,
@@ -1993,7 +1994,7 @@ export const transactionOutbox = pgTable("transaction_outbox", {
   attemptCount: integer("attempt_count").default(0).notNull(),
   nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
   leaseOwner: text("lease_owner"),
-  leaseToken: integer("lease_token").default(0).notNull(),
+  leaseToken: bigint("lease_token", { mode: "bigint" }).default(sql`0`).notNull(),
   leaseUntil: timestamp("lease_until", { withTimezone: true }),
   lastErrorCode: text("last_error_code"),
   lastErrorContext: jsonb("last_error_context").$type<Record<string, unknown>>(),
@@ -2028,7 +2029,7 @@ export const transactionOutboxDeliveryAttempts = pgTable("transaction_outbox_del
   organizationId: text("organization_id").notNull(),
   eventId: text("event_id").notNull(),
   leaseOwner: text("lease_owner").notNull(),
-  leaseToken: integer("lease_token").notNull(),
+  leaseToken: bigint("lease_token", { mode: "bigint" }).notNull(),
   outcome: text("outcome").notNull(),
   errorCode: text("error_code"),
   evidence: jsonb("evidence").$type<Record<string, unknown>>(),
