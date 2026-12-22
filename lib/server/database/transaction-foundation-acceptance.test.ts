@@ -45,6 +45,8 @@ describe("transaction foundation offline acceptance", () => {
     expect(transport).toContain("serverCommitConfirmed");
     expect(transport).toContain("acknowledgementDelivered: false");
     expect(transport).toContain("stream.destroy();");
+    expect(transport).not.toContain('stream.destroy(new Error("synthetic connection interruption before COMMIT"))');
+    expect(transport).toContain("node-postgres owns its connection error listener");
     expect(transport).toContain('await withTimeout(commitSettled, "COMMIT query settlement")');
     expect(transport).toContain("clearTimeout(timer);");
   });

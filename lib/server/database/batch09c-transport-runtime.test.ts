@@ -105,7 +105,10 @@ class FaultInjectingClient {
     if (!stream || typeof stream.destroy !== "function") throw new Error("pg transport stream is unavailable");
 
     if (this.mode === "before-commit") {
-      stream.destroy(new Error("synthetic connection interruption before COMMIT"));
+      // Interrupt the physical connection without emitting a second synthetic
+      // stream error. node-postgres owns its connection error listener; the
+      // transaction wrapper receives the rejected operation and classifies it.
+      stream.destroy();
       throw new Error("synthetic connection interruption before COMMIT");
     }
 

@@ -1,9 +1,62 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
+const sensitiveField = /(?:password|passphrase|secret|token|api[_-]?key|connectionstring|databaseurl|pg(?:bootstrap|migration|app)?_?password)/i;
+
 export function redact(value) {
-  return String(value ?? "")
+  let text;
+  if (typeof value === "string") text = value;
+  else {
+    try {
+      text = JSON.stringify(value) ?? String(value ?? "");
+    } catch {
+      text = String(value ?? "");
+    }
+  }
+  return redactSerializedClientObjects(text)
     .replace(/(postgres(?:ql)?:\/\/[^\s/@:]+:)[^\s/@]+@/gi, "$1[REDACTED]@")
-    .replace(/\b(PGPASSWORD|PGBOOTSTRAP_PASSWORD|PGMIGRATION_PASSWORD|PGAPP_PASSWORD)=([^\s"']+)/gi, "$1=[REDACTED]");
+    .replace(/\b(PGPASSWORD|PGBOOTSTRAP_PASSWORD|PGMIGRATION_PASSWORD|PGAPP_PASSWORD)=([^\s"']+)/gi, "$1=[REDACTED]")
+    .replace(new RegExp(`((?:["']?${sensitiveField.source}["']?\\s*[:=]\\s*)(['"]))(?:\\\\.|(?!\\2)[^\\\\\\r\\n])*\\2`, "gi"), "$1[REDACTED]$2")
+    .replace(new RegExp(`((?:["']?${sensitiveField.source}["']?\\s*[:=]\\s*))[^,\\s}\\]]+`, "gi"), "$1[REDACTED]");
+}
+
+function redactSerializedClientObjects(text) {
+  const objectField = /(?:["']?(?:client|connection|connectionParameters)["']?\s*[:=]\s*(?:(?:Client|Connection|ConnectionParameters)\s*)?|(?:Client|Connection|ConnectionParameters)\s*)\{/gi;
+  let output = "";
+  let cursor = 0;
+  let match;
+  while ((match = objectField.exec(text)) !== null) {
+    const openingBrace = match.index + match[0].lastIndexOf("{");
+    const closingBrace = findMatchingBrace(text, openingBrace);
+    if (closingBrace < 0) continue;
+    const prefix = match[0].slice(0, match[0].lastIndexOf("{"));
+    if (!/(?:client|connection|connectionParameters|Client|Connection|ConnectionParameters)/i.test(prefix)) continue;
+    output += text.slice(cursor, match.index) + "[REDACTED_POSTGRES_CLIENT]";
+    cursor = closingBrace + 1;
+    objectField.lastIndex = cursor;
+  }
+  return output + text.slice(cursor);
+}
+
+function findMatchingBrace(text, openingBrace) {
+  let depth = 0;
+  let quote;
+  let escaped = false;
+  for (let index = openingBrace; index < text.length; index += 1) {
+    const character = text[index];
+    if (quote) {
+      if (escaped) escaped = false;
+      else if (character === "\\") escaped = true;
+      else if (character === quote) quote = undefined;
+      continue;
+    }
+    if (character === "'" || character === '"' || character === "`") {
+      quote = character;
+      continue;
+    }
+    if (character === "{") depth += 1;
+    if (character === "}" && --depth === 0) return index;
+  }
+  return -1;
 }
 
 export function readVitestReport(reportPath) {
