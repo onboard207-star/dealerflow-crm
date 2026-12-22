@@ -57,6 +57,8 @@ async function main() {
       // bootstrap owner; it preserves the production trigger and role policy.
       await client.query("TRUNCATE TABLE lead_intake_records");
       for (const org of orgs) {
+        await client.query("DELETE FROM customer_marketing_audience_members WHERE organization_id=$1", [org.id]);
+        await client.query("DELETE FROM customer_marketing_audiences WHERE organization_id=$1", [org.id]);
         await client.query("DELETE FROM transaction_outbox_delivery_attempts WHERE organization_id=$1", [org.id]);
         await client.query("DELETE FROM transaction_outbox WHERE organization_id=$1", [org.id]);
         await client.query("DELETE FROM transaction_receipts WHERE organization_id=$1", [org.id]);

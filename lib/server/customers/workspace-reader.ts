@@ -4,9 +4,10 @@ import { deriveCustomerLifecycle, type CustomerLifecycleSignal, type CustomerLif
 export type TimelineKind = "lead" | "communication" | "appointment" | "visit" | "task" | "vehicle" | "deal" | "quote" | "trade" | "delivery";
 export interface TimelineEntry { id: string; kind: TimelineKind; title: string; description?: string; status?: string; occurredAt: string; }
 export interface CustomerWorkspaceRecord {
-  customer: { id: string; locationId?: string; displayName: string; firstName?:string;lastName?:string;email?: string; phone?: string; status: string; createdAt: string;updatedAt:string };
+  customer: { id: string; locationId?: string; displayName: string; firstName?:string;lastName?:string;email?: string; phone?: string; geography?: { postalCode?: string; city?: string; regionCode?: string; countryCode?: string }; status: string; createdAt: string;updatedAt:string };
   /** Provider-neutral identities are read only after tenant/location authorization. */
   externalIdentities: readonly { provider: string; externalId: string; lastSyncedAt?: string }[];
+  marketingAudiences: readonly { audienceId: string; audienceKey: string; version: number; scope: "location" | "organization" }[];
   ownershipHistory: readonly { id: string; action: string; occurredAt: string; correlationId?: string }[];
   lifecycleIntelligence: { buyingCycleCount: number; activeBuyingCycle: boolean; sold: boolean; stage?: CustomerLifecycleStage; serviceActive?: boolean; retentionRisk?: boolean; repurchaseEligible?: boolean; lastActivityAt?: string };
   lead?: { id: string; source: string; stage: string; status: "open"|"working"|"qualified"|"sold"|"lost"|"archived"; assignedUserId?: string; assignedUserName?: string; createdAt: string };
@@ -39,11 +40,11 @@ export class CustomerWorkspaceReader {
       const allLocations = visibility.locationIds === "all";
       const locationIds = allLocations ? [] : [...visibility.locationIds];
       const customerResult = (await client.query(
-        `SELECT id, location_id, display_name, first_name, last_name, email, phone, status, created_at,updated_at
+        `SELECT id, location_id, display_name, first_name, last_name, email, phone, postal_code, city, region_code, country_code, status, created_at,updated_at
          FROM customers WHERE organization_id = $1 AND id = $2
          AND ($3::boolean OR location_id IS NULL OR location_id = ANY($4::text[])) LIMIT 1`,
         [organizationId, customerId, allLocations, locationIds],
-      )) as { rows: Array<{ id: string; location_id: string | null; display_name: string;first_name:string|null;last_name:string|null;email: string | null; phone: string | null; status: string; created_at: Date;updated_at:Date }> };
+      )) as { rows: Array<{ id: string; location_id: string | null; display_name: string;first_name:string|null;last_name:string|null;email: string | null; phone: string | null; postal_code: string | null; city: string | null; region_code: string | null; country_code: string | null; status: string; created_at: Date;updated_at:Date }> };
       const customer = customerResult.rows[0]; if (!customer) return null;
       const identityResult = (await client.query(
         `SELECT provider, source_record_id, last_synced_at
@@ -62,6 +63,17 @@ export class CustomerWorkspaceReader {
       )) as { rows?: Array<{ id: string; action: string; created_at: Date; correlation_id: string | null }> };
       const externalIdentities = (identityResult.rows ?? []).map((row) => ({ provider: row.provider, externalId: row.source_record_id, ...(row.last_synced_at ? { lastSyncedAt: row.last_synced_at.toISOString() } : {}) }));
       const ownershipHistory = (ownershipResult.rows ?? []).map((row) => ({ id: row.id, action: row.action, occurredAt: row.created_at.toISOString(), ...(row.correlation_id ? { correlationId: row.correlation_id } : {}) }));
+      const audienceResult = (await client.query(
+        `SELECT audience.audience_id, audience.audience_key, audience.version, audience.scope
+           FROM customer_marketing_audience_members membership
+           JOIN customer_marketing_audiences audience
+             ON audience.organization_id=membership.organization_id AND audience.audience_id=membership.audience_id
+          WHERE membership.organization_id=$1 AND membership.customer_id=$2 AND audience.active
+            AND ($3::boolean OR audience.location_id IS NULL OR audience.location_id=ANY($4::text[]))
+          ORDER BY audience.audience_key, audience.version DESC`,
+        [organizationId, customerId, allLocations, locationIds],
+      )) as { rows?: Array<{ audience_id: string; audience_key: string; version: number; scope: "location" | "organization" }> };
+      const marketingAudiences = (audienceResult.rows ?? []).map((row) => ({ audienceId: row.audience_id, audienceKey: row.audience_key, version: row.version, scope: row.scope }));
       const leadResult = (await client.query(
         `SELECT l.id, l.source, l.stage, l.status, l.created_at, l.assigned_user_id, u.display_name AS assigned_user_name
          FROM leads l LEFT JOIN users u ON u.id = l.assigned_user_id
@@ -261,8 +273,15 @@ export class CustomerWorkspaceReader {
         customer: { id: customer.id, ...(customer.location_id ? { locationId: customer.location_id } : {}), displayName: customer.display_name,
           ...(customer.first_name?{firstName:customer.first_name}:{}),...(customer.last_name?{lastName:customer.last_name}:{}),
           ...(customer.email ? { email: customer.email } : {}), ...(customer.phone ? { phone: customer.phone } : {}),
+          ...((customer.postal_code || customer.city || customer.region_code || customer.country_code) ? { geography: {
+            ...(customer.postal_code ? { postalCode: customer.postal_code } : {}),
+            ...(customer.city ? { city: customer.city } : {}),
+            ...(customer.region_code ? { regionCode: customer.region_code } : {}),
+            ...(customer.country_code ? { countryCode: customer.country_code } : {}),
+          } } : {}),
           status: customer.status, createdAt: customer.created_at.toISOString(),updatedAt:customer.updated_at.toISOString() },
         externalIdentities,
+        marketingAudiences,
         ownershipHistory,
         lifecycleIntelligence: {
           ...lifecycleProjection,

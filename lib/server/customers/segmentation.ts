@@ -1,8 +1,8 @@
 /**
  * Source-grounded contract for the additive customer geography and marketing
- * audience workstream. Persistence is intentionally left to the next reviewed
- * migration; these helpers keep normalization and authorization deterministic
- * without inventing a second customer or marketing service.
+ * audience workstream. Persistence is provided by the canonical 0077 schema;
+ * these helpers keep normalization and authorization deterministic without
+ * inventing a second customer or marketing service.
  */
 export interface CustomerGeography {
   readonly organizationId: string;
@@ -129,6 +129,6 @@ export function evaluateAudienceMembership(
   assertAudienceActivation(definition, activation);
   if (customer.consent.organizationId !== definition.organizationId || customer.consent.purpose !== "marketing" || !customer.consent.granted) return false;
   if (customer.geography && customer.geography.organizationId !== definition.organizationId) return false;
-  if ((definition.scope ?? "location") === "location" && customer.consent.locationId && customer.consent.locationId !== definition.locationId) return false;
+  if ((definition.scope ?? "location") === "location" && customer.consent.locationId !== definition.locationId) return false;
   return matchesAudienceProfile(customer, definition);
 }

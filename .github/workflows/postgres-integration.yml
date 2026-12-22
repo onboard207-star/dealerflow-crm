@@ -342,6 +342,20 @@ jobs:
             pnpm exec vitest run --config vitest.postgres-runtime.config.mts --maxWorkers=1 --reporter=default --reporter=json --outputFile=provider-vitest-report.json 2>&1 | tee provider-acceptance.log
           node -e 'const fs=require("fs"); const r=JSON.parse(fs.readFileSync("provider-vitest-report.json","utf8")); const complete=[r.numTotalTests,r.numPassedTests,r.numFailedTests,r.numPendingTests].every(Number.isInteger); if(!complete || r.numTotalTests!==1 || r.numPassedTests!==1 || r.numFailedTests!==0 || r.numPendingTests!==0) { console.error("Incomplete or skipped provider acceptance report"); process.exit(1); }'
 
+      - name: Run Batch 09C geography and audience acceptance
+        id: geography_audience_acceptance
+        if: steps.runtime_fixtures.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
+        env:
+          CI: true
+          POSTGRES_GEOGRAPHY_ACCEPTANCE: "1"
+          PGHOST: ${{ env.PGHOST }}
+          PGDATABASE: ${{ env.PGDATABASE }}
+          DATABASE_URL: postgresql://${{ env.PGAPP_USER }}:${{ env.PGAPP_PASSWORD }}@127.0.0.1:${{ env.PGPORT }}/${{ env.PGDATABASE }}
+        run: |
+          set -o pipefail
+          env -u PGBOOTSTRAP_USER -u PGBOOTSTRAP_PASSWORD -u PGPASSWORD -u PGMIGRATION_PASSWORD \
+            node scripts/postgres-runtime-geography-audience-acceptance.mjs 2>&1 | tee geography-audience-acceptance.log
+
       - name: Run Batch 09C transaction-foundation diagnostic
         id: transaction_foundation_diagnostic
         if: steps.runtime_fixtures.outcome == 'success' && steps.grant_application_dml.outcome == 'success'
@@ -434,7 +448,7 @@ jobs:
           fi
           printf 'migration_step=%s\ntest_step=%s\n' "${{ steps.migrate.outcome }}" "${{ steps.tests.outcome }}" > "$evidence_dir/step-outcomes.txt"
           printf 'runtime_fixtures=%s\nruntime_acceptance=%s\nruntime_fixture_cleanup=%s\n' "${{ steps.runtime_fixtures.outcome }}" "${{ steps.runtime_acceptance.outcome }}" "${{ steps.runtime_fixture_cleanup.outcome }}" >> "$evidence_dir/step-outcomes.txt"
-          printf 'provider_acceptance=%s\ntransaction_foundation_diagnostic=%s\ntransport_fault_acceptance=%s\noutbox_acceptance=%s\n' "${{ steps.provider_acceptance.outcome }}" "${{ steps.transaction_foundation_diagnostic.outcome }}" "${{ steps.transport_fault_acceptance.outcome }}" "${{ steps.outbox_acceptance.outcome }}" >> "$evidence_dir/step-outcomes.txt"
+          printf 'provider_acceptance=%s\ngeography_audience_acceptance=%s\ntransaction_foundation_diagnostic=%s\ntransport_fault_acceptance=%s\noutbox_acceptance=%s\n' "${{ steps.provider_acceptance.outcome }}" "${{ steps.geography_audience_acceptance.outcome }}" "${{ steps.transaction_foundation_diagnostic.outcome }}" "${{ steps.transport_fault_acceptance.outcome }}" "${{ steps.outbox_acceptance.outcome }}" >> "$evidence_dir/step-outcomes.txt"
           if [ -f runtime-acceptance.log ]; then
             sed -E 's#(postgres(ql)?://)[^[:space:]]+#\1[REDACTED]#g; s/(PGPASSWORD=)[^[:space:]]+/\1[REDACTED]/g' runtime-acceptance.log > "$evidence_dir/runtime-acceptance.log"
           else
@@ -449,6 +463,11 @@ jobs:
             cp provider-vitest-report.json "$evidence_dir/provider-vitest-report.json"
           else
             printf 'PROVIDER_ACCEPTANCE_REPORT_MISSING=1\n' > "$evidence_dir/provider-vitest-report.json"
+          fi
+          if [ -f geography-audience-acceptance.log ]; then
+            sed -E 's#(postgres(ql)?://)[^[:space:]]+#\1[REDACTED]#g; s/(PGPASSWORD=)[^[:space:]]+/\1[REDACTED]/g' geography-audience-acceptance.log > "$evidence_dir/geography-audience-acceptance.log"
+          else
+            printf 'GEOGRAPHY_AUDIENCE_ACCEPTANCE_STEP_SKIPPED=1\n' > "$evidence_dir/geography-audience-acceptance.log"
           fi
           if [ -f transaction-foundation-diagnostic.log ]; then
             sed -E 's#(postgres(ql)?://)[^[:space:]]+#\1[REDACTED]#g; s/(PGPASSWORD=)[^[:space:]]+/\1[REDACTED]/g' transaction-foundation-diagnostic.log > "$evidence_dir/transaction-foundation-diagnostic.log"
@@ -467,6 +486,11 @@ jobs:
             cp outbox-runtime.json "$evidence_dir/outbox-runtime.json"
           else
             printf '%s\n' 'OUTBOX_RUNTIME_EVIDENCE_MISSING=1' > "$evidence_dir/outbox-runtime.json"
+          fi
+          if [ -f geography-audience-runtime.json ]; then
+            cp geography-audience-runtime.json "$evidence_dir/geography-audience-runtime.json"
+          else
+            printf '%s\n' 'GEOGRAPHY_AUDIENCE_RUNTIME_EVIDENCE_MISSING=1' > "$evidence_dir/geography-audience-runtime.json"
           fi
           : > "$evidence_dir/diagnostic-failures.txt"
           if grep -R -E 'bootstrap_password|migration_password|application_password' "$evidence_dir" >/dev/null 2>&1; then
@@ -491,6 +515,8 @@ jobs:
             "runtime-acceptance.log" \
             "provider-acceptance.log" \
             "provider-vitest-report.json" \
+            "geography-audience-acceptance.log" \
+            "geography-audience-runtime.json" \
             "transaction-foundation-diagnostic.log" \
             "transport-fault-acceptance.log" \
             "outbox-acceptance.log" \
@@ -529,6 +555,7 @@ jobs:
           test "${{ steps.runtime_fixtures.outcome }}" = success
           test "${{ steps.runtime_acceptance.outcome }}" = success
           test "${{ steps.provider_acceptance.outcome }}" = success
+          test "${{ steps.geography_audience_acceptance.outcome }}" = success
           test "${{ steps.transaction_foundation_diagnostic.outcome }}" = success
           test "${{ steps.transport_fault_acceptance.outcome }}" = success
           test "${{ steps.outbox_acceptance.outcome }}" = success
@@ -538,6 +565,7 @@ jobs:
           node <<'NODE'
           const fs = require('fs');
           const requirements = [
+            ['integration-evidence/geography-audience-runtime.json', 9],
             ['integration-evidence/transport-fault-runtime.json', 3],
             ['integration-evidence/outbox-runtime.json', 5],
           ];

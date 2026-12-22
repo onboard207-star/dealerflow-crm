@@ -16,6 +16,7 @@ export default defineConfig({
       "**/batch09b-provider-runtime.test.ts",
       "**/batch09c-transport-runtime.test.ts",
       "**/batch09c-outbox-runtime.test.ts",
+      "**/customer-geography-audience-runtime.test.ts",
     ],
   },
 });

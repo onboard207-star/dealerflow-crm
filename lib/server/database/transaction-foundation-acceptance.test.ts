@@ -72,7 +72,8 @@ describe("transaction foundation offline acceptance", () => {
     expect(migration).toContain("GRANT EXECUTE ON FUNCTION public.notification_recipient_is_active(text, text, text) TO dealerflow_app;");
     expect(migration).not.toMatch(/GRANT EXECUTE ON FUNCTION[\s\S]*TO PUBLIC/i);
     expect(snapshot.prevId).toBe("078ad7fd-a57e-4736-bf2c-0195b704ac83");
-    expect(journal.entries.at(-1)).toEqual({ idx: 76, version: "7", when: expect.any(Number), tag: "0076_notification_recipient_authorization", breakpoints: true });
+    expect(journal.entries.find((entry) => entry.idx === 76)).toEqual({ idx: 76, version: "7", when: expect.any(Number), tag: "0076_notification_recipient_authorization", breakpoints: true });
+    expect(journal.entries.at(-1)).toEqual({ idx: 77, version: "7", when: expect.any(Number), tag: "0077_customer_geography_audiences", breakpoints: true });
   });
   it("uses guarded disposable teardown for immutable lead-intake evidence", () => {
     const fixtures = readFileSync(resolve(process.cwd(), "scripts/postgres-runtime-fixtures.mjs"), "utf8");
@@ -87,6 +88,7 @@ describe("transaction foundation offline acceptance", () => {
     expect(workflow).toMatch(/id: transaction_foundation_diagnostic[\s\S]*?continue-on-error: true/);
     expect(workflow).toMatch(/id: transport_fault_acceptance[\s\S]*?if: always\(\) && steps\.runtime_fixtures\.outcome == 'success' && steps\.grant_application_dml\.outcome == 'success'/);
     expect(workflow).toMatch(/id: outbox_acceptance[\s\S]*?if: always\(\) && steps\.runtime_fixtures\.outcome == 'success' && steps\.grant_application_dml\.outcome == 'success'/);
+    expect(workflow).toMatch(/id: geography_audience_acceptance[\s\S]*?if: steps\.runtime_fixtures\.outcome == 'success' && steps\.grant_application_dml\.outcome == 'success'/);
     expect(workflow).toContain("has_function_privilege('dealerflow_app', helper_oid, 'EXECUTE')");
   });
 

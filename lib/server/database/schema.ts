@@ -534,6 +534,10 @@ export const customers = pgTable(
     normalizedEmail: text("normalized_email"),
     phone: text("phone"),
     normalizedPhone: text("normalized_phone"),
+    postalCode: text("postal_code"),
+    city: text("city"),
+    regionCode: text("region_code"),
+    countryCode: text("country_code").default("US"),
     status: customerStatusEnum("status").default("active").notNull(),
     createdBy: text("created_by").references(() => users.id, {
       onDelete: "set null",
@@ -561,6 +565,10 @@ export const customers = pgTable(
       table.organizationId,
       table.normalizedPhone,
     ),
+    index("customers_organization_postal_idx").on(
+      table.organizationId,
+      table.postalCode,
+    ),
     index("customers_organization_name_search_idx").on(
       table.organizationId,
       sql`lower(${table.displayName}) text_pattern_ops`,
@@ -571,8 +579,62 @@ export const customers = pgTable(
       name: "customers_same_organization_location_fk",
     }),
     check("customers_id_format", sql`${table.id} ~ '^cus_[a-z0-9_-]{6,64}$'`),
+    check("customers_postal_code_length", sql`${table.postalCode} is null or char_length(trim(${table.postalCode})) between 3 and 16`),
+    check("customers_country_code_format", sql`${table.countryCode} is null or ${table.countryCode} ~ '^[A-Z]{2}$'`),
   ],
 );
+
+export const customerMarketingAudiences = pgTable("customer_marketing_audiences", {
+  audienceId: text("audience_id").primaryKey(),
+  organizationId: text("organization_id").notNull().references(() => organizations.id, { onDelete: "cascade" }),
+  locationId: text("location_id"),
+  scope: text("scope").default("location").notNull(),
+  audienceKey: text("audience_key").notNull(),
+  version: integer("version").default(1).notNull(),
+  rule: jsonb("rule").$type<Record<string, unknown>>().notNull(),
+  active: boolean("active").default(true).notNull(),
+  createdBy: text("created_by"),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("customer_marketing_audiences_org_id_unique").on(table.organizationId, table.audienceId),
+  uniqueIndex("customer_marketing_audiences_org_key_version_unique").on(table.organizationId, table.audienceKey, table.version),
+  index("customer_marketing_audiences_org_active_idx").on(table.organizationId, table.active),
+  index("customer_marketing_audiences_org_location_idx").on(table.organizationId, table.locationId, table.active),
+  foreignKey({ columns: [table.organizationId, table.locationId], foreignColumns: [locations.organizationId, locations.id], name: "customer_marketing_audiences_location_fk" }).onDelete("restrict"),
+  foreignKey({ columns: [table.organizationId, table.createdBy], foreignColumns: [organizationMemberships.organizationId, organizationMemberships.userId], name: "customer_marketing_audiences_creator_membership_fk" }).onDelete("restrict"),
+  check("customer_marketing_audiences_id_format", sql`${table.audienceId} ~ '^aud_[a-z0-9_-]{6,64}$'`),
+  check("customer_marketing_audiences_version_positive", sql`${table.version} > 0`),
+  check("customer_marketing_audiences_scope_check", sql`(${table.scope}='location' and ${table.locationId} is not null) or (${table.scope}='organization' and ${table.locationId} is null)`),
+  pgPolicy("customer_marketing_audiences_current_tenant", {
+    for: "all",
+    using: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'')`,
+    withCheck: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'')`,
+  }),
+]).enableRLS();
+
+export const customerMarketingAudienceMembers = pgTable("customer_marketing_audience_members", {
+  membershipId: text("membership_id").primaryKey(),
+  organizationId: text("organization_id").notNull(),
+  audienceId: text("audience_id").notNull(),
+  customerId: text("customer_id").notNull(),
+  ruleVersion: integer("rule_version").notNull(),
+  evaluatedAt: timestamp("evaluated_at", { withTimezone: true }).defaultNow().notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+}, (table) => [
+  uniqueIndex("customer_marketing_audience_members_org_audience_customer_unique").on(table.organizationId, table.audienceId, table.customerId),
+  index("customer_marketing_audience_members_org_customer_idx").on(table.organizationId, table.customerId),
+  foreignKey({ columns: [table.organizationId, table.audienceId], foreignColumns: [customerMarketingAudiences.organizationId, customerMarketingAudiences.audienceId], name: "customer_marketing_audience_members_same_org_audience_fk" }).onDelete("cascade"),
+  foreignKey({ columns: [table.organizationId, table.customerId], foreignColumns: [customers.organizationId, customers.id], name: "customer_marketing_audience_members_same_org_customer_fk" }).onDelete("cascade"),
+  check("customer_marketing_audience_members_id_format", sql`${table.membershipId} ~ '^aem_[a-z0-9_-]{6,64}$'`),
+  check("customer_marketing_audience_members_rule_version_positive", sql`${table.ruleVersion} > 0`),
+  pgPolicy("customer_marketing_audience_members_current_tenant", {
+    for: "all",
+    using: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'')`,
+    withCheck: sql`"organization_id"=nullif(current_setting('app.organization_id',true),'')`,
+  }),
+]).enableRLS();
 
 export const leads = pgTable(
   "leads",
@@ -1994,7 +2056,9 @@ export const transactionOutbox = pgTable("transaction_outbox", {
   attemptCount: integer("attempt_count").default(0).notNull(),
   nextAttemptAt: timestamp("next_attempt_at", { withTimezone: true }).defaultNow().notNull(),
   leaseOwner: text("lease_owner"),
-  leaseToken: bigint("lease_token", { mode: "bigint" }).default(sql`0`).notNull(),
+  // Keep the PostgreSQL bigint default numeric for Drizzle snapshot stability;
+  // selected values remain JavaScript bigint and never lose fencing precision.
+  leaseToken: bigint("lease_token", { mode: "bigint" }).default(0 as unknown as bigint).notNull(),
   leaseUntil: timestamp("lease_until", { withTimezone: true }),
   lastErrorCode: text("last_error_code"),
   lastErrorContext: jsonb("last_error_context").$type<Record<string, unknown>>(),

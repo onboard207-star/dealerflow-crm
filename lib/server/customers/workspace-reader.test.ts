@@ -116,4 +116,27 @@ describe("CustomerWorkspaceReader", () => {
     expect(result?.ownershipHistory[0]).toMatchObject({ action: "customer.ownership_changed", correlationId: "corr_ownership" });
     expect(result?.lifecycleIntelligence).toMatchObject({ buyingCycleCount: 2, activeBuyingCycle: true, sold: false });
   });
+
+  it("projects persisted customer geography from the same tenant-scoped identity", async () => {
+    const createdAt = new Date("2026-12-22T12:00:00.000Z");
+    const query = vi.fn<DatabaseClient["query"]>(async (statement) => {
+      const sql = String(statement);
+      if (sql.includes("FROM customers WHERE")) return { rows: [{
+        id: "cus_geo", location_id: "loc_main", display_name: "Synthetic Geo Customer", first_name: null,
+        last_name: null, email: null, phone: null, postal_code: "02108", city: "Boston", region_code: "MA",
+        country_code: "US", status: "active", created_at: createdAt, updated_at: createdAt,
+      }] };
+      if (sql.includes("FROM customer_marketing_audience_members")) return { rows: [{ audience_id: "aud_local01", audience_key: "aud_local01", version: 1, scope: "location" }] };
+      return { rows: [] };
+    });
+    const client: DatabaseClient = { query, release: vi.fn() };
+    const pool: DatabasePool = { connect: vi.fn().mockResolvedValue(client) };
+
+    const result = await new CustomerWorkspaceReader(pool).read("usr_geo001", "org_geo001", "cus_geo", {
+      locationIds: ["loc_main"], communications: false, appointments: false, tasks: false, inventory: false, deals: false,
+    });
+
+    expect(result?.customer.geography).toEqual({ postalCode: "02108", city: "Boston", regionCode: "MA", countryCode: "US" });
+    expect(result?.marketingAudiences).toEqual([{ audienceId: "aud_local01", audienceKey: "aud_local01", version: 1, scope: "location" }]);
+  });
 });

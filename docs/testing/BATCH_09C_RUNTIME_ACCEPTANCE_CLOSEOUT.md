@@ -37,9 +37,12 @@ The following remain explicitly open:
    recovered or deterministically reconstructed from authoritative historical
    schema before final migration-integrity acceptance. No snapshots are
    fabricated here.
-2. The geography and marketing-audience DDL remains an isolated candidate at
-   `docs/engineering/candidates/0077_customer_geography_audiences.sql`; it is
-   not applied or represented as integrated database acceptance.
+2. Migration `0077_customer_geography_audiences.sql` is now integrated as an
+   additive Drizzle candidate with generated snapshot/journal continuity from
+   0076. It has not been applied or represented as integrated database
+   acceptance. The design reference under
+   `docs/engineering/candidates/0077_customer_geography_audiences.sql` points
+   to the canonical generated SQL; it is not a second implementation.
 3. Mastermind remains contract-only and disabled. The internal sold-delivery
    workflow writes the receipt/outbox intent with stable ownership-scoped
    idempotency; a separately approved credential and downstream acceptance are
@@ -50,3 +53,18 @@ The following remain explicitly open:
 Historical migrations, prior acceptance IDs, unrelated UI/demo changes and
 vehicle artifacts are preserved. No database was accessed and no additional
 spending was incurred by this closeout.
+
+## Local forward-reconciliation validation
+
+- TypeScript: passed with the pinned local compiler.
+- Drizzle metadata check: passed; 0077 `prevId` equals the 0076 snapshot id.
+- Focused geography/audience/Mastermind/transaction-foundation tests: 42 passed
+  across 6 files.
+- Dedicated geography/audience PostgreSQL runtime suite: 9 mandatory scenarios
+  are implemented in `lib/server/database/customer-geography-audience-runtime.test.ts`
+  and wired through `scripts/postgres-runtime-geography-audience-acceptance.mjs`;
+  execution remains **NOT RUN** until the controlled matrix is authorized.
+- Full offline Vitest suite after the 0077 integration: 174 files, 860 tests
+  passed.
+- PostgreSQL 16/18 disposable validation of 0077: **NOT RUN**; it remains the
+  next controlled runtime gate.

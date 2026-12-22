@@ -37,6 +37,7 @@ describe("customer geography and audience contracts", () => {
     expect(evaluateAudienceMembership(customer, definition, activation)).toBe(true);
     expect(evaluateAudienceMembership({ ...customer, consent: { ...customer.consent, granted: false } }, definition, activation)).toBe(false);
     expect(evaluateAudienceMembership({ ...customer, consent: { ...customer.consent, locationId: "loc_other" } }, definition, activation)).toBe(false);
+    expect(evaluateAudienceMembership({ ...customer, consent: { ...customer.consent, locationId: undefined } }, definition, activation)).toBe(false);
   });
 
   it("combines geography, vehicle, ownership duration, deal type, engagement and readiness", () => {
@@ -47,8 +48,8 @@ describe("customer geography and audience contracts", () => {
     expect(evaluateAudienceMembership({ ...customer, purchaseReadiness: "medium" }, definition, activation)).toBe(false);
   });
 
-  it("keeps the persistent geography/audience DDL isolated until migration provenance is approved", () => {
-    const candidate = readFileSync(resolve(process.cwd(), "docs/engineering/candidates/0077_customer_geography_audiences.sql"), "utf8");
+  it("verifies the generated persistent geography/audience DDL safeguards", () => {
+    const candidate = readFileSync(resolve(process.cwd(), "drizzle/0077_customer_geography_audiences.sql"), "utf8");
     expect(candidate).toContain("ALTER TABLE \"customers\"");
     expect(candidate).toContain("customer_marketing_audiences_current_tenant");
     expect(candidate).toContain("customer_marketing_audience_members_same_org_customer_fk");
