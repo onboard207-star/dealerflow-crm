@@ -36,6 +36,7 @@ ALTER TABLE "customers" ADD COLUMN "postal_code" text;--> statement-breakpoint
 ALTER TABLE "customers" ADD COLUMN "city" text;--> statement-breakpoint
 ALTER TABLE "customers" ADD COLUMN "region_code" text;--> statement-breakpoint
 ALTER TABLE "customers" ADD COLUMN "country_code" text DEFAULT 'US';--> statement-breakpoint
+CREATE UNIQUE INDEX "customer_marketing_audiences_org_id_unique" ON "customer_marketing_audiences" USING btree ("organization_id","audience_id");--> statement-breakpoint
 ALTER TABLE "customer_marketing_audience_members" ADD CONSTRAINT "customer_marketing_audience_members_same_org_audience_fk" FOREIGN KEY ("organization_id","audience_id") REFERENCES "public"."customer_marketing_audiences"("organization_id","audience_id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "customer_marketing_audience_members" ADD CONSTRAINT "customer_marketing_audience_members_same_org_customer_fk" FOREIGN KEY ("organization_id","customer_id") REFERENCES "public"."customers"("organization_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "customer_marketing_audiences" ADD CONSTRAINT "customer_marketing_audiences_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
@@ -43,7 +44,6 @@ ALTER TABLE "customer_marketing_audiences" ADD CONSTRAINT "customer_marketing_au
 ALTER TABLE "customer_marketing_audiences" ADD CONSTRAINT "customer_marketing_audiences_creator_membership_fk" FOREIGN KEY ("organization_id","created_by") REFERENCES "public"."organization_memberships"("organization_id","user_id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 CREATE UNIQUE INDEX "customer_marketing_audience_members_org_audience_customer_unique" ON "customer_marketing_audience_members" USING btree ("organization_id","audience_id","customer_id");--> statement-breakpoint
 CREATE INDEX "customer_marketing_audience_members_org_customer_idx" ON "customer_marketing_audience_members" USING btree ("organization_id","customer_id");--> statement-breakpoint
-CREATE UNIQUE INDEX "customer_marketing_audiences_org_id_unique" ON "customer_marketing_audiences" USING btree ("organization_id","audience_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "customer_marketing_audiences_org_key_version_unique" ON "customer_marketing_audiences" USING btree ("organization_id","audience_key","version");--> statement-breakpoint
 CREATE INDEX "customer_marketing_audiences_org_active_idx" ON "customer_marketing_audiences" USING btree ("organization_id","active");--> statement-breakpoint
 CREATE INDEX "customer_marketing_audiences_org_location_idx" ON "customer_marketing_audiences" USING btree ("organization_id","location_id","active");--> statement-breakpoint

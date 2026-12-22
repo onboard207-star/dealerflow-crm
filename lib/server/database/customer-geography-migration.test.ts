@@ -14,6 +14,10 @@ describe("customer geography and audience migration 0077", () => {
     expect(sql).toContain("customer_marketing_audience_members_org_audience_customer_unique");
     expect(sql).toContain("current_setting('app.organization_id',true)");
     expect(sql).not.toMatch(/\bDROP\s+(TABLE|COLUMN|SCHEMA)\b/i);
+    const audienceUniqueIndex = sql.indexOf('CREATE UNIQUE INDEX "customer_marketing_audiences_org_id_unique"');
+    const dependentAudienceForeignKey = sql.indexOf('customer_marketing_audience_members_same_org_audience_fk');
+    expect(audienceUniqueIndex).toBeGreaterThanOrEqual(0);
+    expect(dependentAudienceForeignKey).toBeGreaterThan(audienceUniqueIndex);
   });
 
   it("continues from the valid 0076 snapshot without fabricating 0072–0074 metadata", () => {
