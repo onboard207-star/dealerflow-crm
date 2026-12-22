@@ -1,11 +1,12 @@
 import { describe,expect,it,vi } from "vitest";
-import { ConnectorExecutor,ConnectorPlatformError,ProviderRegistry,UnsupportedConnectorOperationError,resolveAuthorityConflict,type ConnectorCredentialResolver,type TenantIntegrationContext } from "./connector-platform";
+import { ConnectorExecutor,ConnectorPlatformError,ProviderRegistry,UnsupportedConnectorOperationError,resolveAuthorityConflict,mastermindEnrollmentIdempotencyKey,type ConnectorCredentialResolver,type TenantIntegrationContext } from "./connector-platform";
 import { DealerFlowStubConnector } from "./stub-connector";
 const context:TenantIntegrationContext={organizationId:"org_dealerflow",integrationId:"int_stub",correlationId:"test"};
 const resolver:ConnectorCredentialResolver={resolve:vi.fn().mockResolvedValue({token:"secret"})};
 describe("integration connector platform",()=>{
   it("keeps internal stub providers out of the dealer registry",()=>{const registry=new ProviderRegistry();expect(registry.list().map(item=>item.id)).not.toContain("dealerflow-stub");expect(registry.list({includeInternal:true}).map(item=>item.id)).toContain("dealerflow-stub")});
   it("marks VinSolutions disabled and does not claim operations",()=>{const provider=new ProviderRegistry().require("vin-solutions");expect(provider.releaseStage).toBe("disabled");expect(provider.operations).toEqual([])});
+  it("keeps Mastermind contract-only and derives a tenant/customer ownership idempotency key",()=>{const provider=new ProviderRegistry().require("mastermind");expect(provider.releaseStage).toBe("disabled");expect(provider.verification).toBe("contract-only");expect(mastermindEnrollmentIdempotencyKey({organizationId:"org_dealerflow",customerId:"cus_customer01",ownershipVersion:"2030-01-01T00:00:00.000Z"})).toBe("mastermind:sold-enrollment:org_dealerflow:cus_customer01:2030-01-01T00:00:00.000Z")});
   it("fails unsupported operations explicitly",async()=>{const executor=new ConnectorExecutor(new ProviderRegistry(),resolver);await expect(executor.pull({providerId:"twilio"},context)).rejects.toBeInstanceOf(UnsupportedConnectorOperationError)});
   it("requires credential references for authenticated providers",async()=>{const executor=new ConnectorExecutor(new ProviderRegistry(),resolver);await expect(executor.verify({providerId:"openai",verify:vi.fn()},context)).rejects.toBeInstanceOf(ConnectorPlatformError)});
   it("never sends stub credentials to the resolver",async()=>{const local={resolve:vi.fn()};const executor=new ConnectorExecutor(new ProviderRegistry(),local);await executor.verify(new DealerFlowStubConnector("success"),context);expect(local.resolve).not.toHaveBeenCalled()});

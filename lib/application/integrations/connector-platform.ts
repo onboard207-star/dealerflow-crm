@@ -6,6 +6,39 @@ export type ConnectorReleaseStage="internal-development"|"staging-only"|"pilot"|
 export type IntegrationErrorCategory="authentication"|"authorization"|"rate-limit"|"network"|"schema"|"mapping"|"provider-down"|"tenant-config"|"data-conflict"|"unknown";
 export type ConnectorCapability="lead:read"|"lead:write"|"inventory:read"|"inventory:write"|"appointment:read"|"appointment:write"|"customer:read"|"customer:write"|"deal:read"|"deal:write"|"message:send"|"message:receive";
 
+/**
+ * Mastermind is intentionally a contract-only provider until a separately
+ * approved credential, ownership, and downstream acceptance contract exists.
+ * These types describe the boundary used by the committed transaction/outbox
+ * intent; they do not perform an external enrollment.
+ */
+export const MASTERMIND_PROVIDER_ID = "mastermind" as const;
+export const MASTERMIND_SOLD_ENROLLMENT_EVENT = "customer.sold.mastermind_enrollment_requested" as const;
+
+export interface MastermindCustomerIdentity {
+  readonly provider: typeof MASTERMIND_PROVIDER_ID;
+  readonly externalCustomerId: string;
+  readonly organizationId: string;
+  readonly customerId: string;
+  readonly ownershipVersion: string;
+  readonly observedAt: string;
+}
+
+export interface MastermindSoldCustomerEnrollmentIntent {
+  readonly provider: typeof MASTERMIND_PROVIDER_ID;
+  readonly organizationId: string;
+  readonly locationId: string;
+  readonly customerId: string;
+  readonly deliveryId: string;
+  readonly ownershipVersion: string;
+  readonly idempotencyKey: string;
+  readonly requestedAt: string;
+}
+
+export function mastermindEnrollmentIdempotencyKey(input: Pick<MastermindSoldCustomerEnrollmentIntent, "organizationId" | "customerId" | "ownershipVersion">): string {
+  return `mastermind:sold-enrollment:${input.organizationId}:${input.customerId}:${input.ownershipVersion}`;
+}
+
 export interface ProviderDefinition {readonly id:string;readonly displayName:string;readonly category:ProviderCategory;readonly capabilities:readonly ConnectorCapability[];readonly authentication:AuthenticationType;readonly operations:readonly ConnectorOperation[];readonly releaseStage:ConnectorReleaseStage;readonly verification:"verified-staging"|"contract-only"|"stub";readonly documentationReference?:string}
 export interface TenantIntegrationContext {readonly organizationId:string;readonly integrationId:string;readonly locationId?:string;readonly correlationId:string;readonly credentialReference?:string}
 export interface ConnectorHealth {readonly status:Extract<IntegrationStatus,"operational"|"degraded"|"failed">;readonly checkedAt:string;readonly evidence:string;readonly errorCategory?:IntegrationErrorCategory}
@@ -30,6 +63,7 @@ const definitions:readonly ProviderDefinition[]=[
   {id:"twilio",displayName:"Twilio",category:"communications",capabilities:["message:send","message:receive"],authentication:"webhook-secret",operations:["verify","health-check","push","handle-webhook","disconnect"],releaseStage:"pilot",verification:"verified-staging",documentationReference:"docs/operations/INTEGRATION_PLATFORM.md"},
   {id:"openai",displayName:"OpenAI",category:"other",capabilities:[],authentication:"api-key",operations:["verify","health-check","push","disconnect"],releaseStage:"staging-only",verification:"contract-only"},
   {id:"vin-solutions",displayName:"VinSolutions",category:"crm",capabilities:["lead:read","customer:read","appointment:read"],authentication:"oauth2",operations:[],releaseStage:"disabled",verification:"contract-only"},
+  {id:MASTERMIND_PROVIDER_ID,displayName:"Mastermind",category:"crm",capabilities:["customer:read","customer:write"],authentication:"oauth2",operations:["verify","health-check","push"],releaseStage:"disabled",verification:"contract-only",documentationReference:"docs/operations/INTEGRATION_PLATFORM.md"},
   {id:"dealerflow-stub",displayName:"DealerFlow Connector Test Harness",category:"other",capabilities:["lead:read","inventory:read"],authentication:"none",operations:["verify","health-check","pull","handle-webhook"],releaseStage:"internal-development",verification:"stub"},
 ];
 

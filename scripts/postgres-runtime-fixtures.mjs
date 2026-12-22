@@ -8,10 +8,11 @@ const orgs = [
   { id: "org_batch09c_runtime", slug: "batch09c-runtime", name: "Batch 09C Runtime", suffix: "runtime" },
 ];
 
-function guard() {
+function guard(cleanup) {
   if (process.env.CI !== "true" || process.env.POSTGRES_FIXTURE_AUTHORIZED !== "1") throw new Error("fixture bootstrap requires authorized CI");
   if (process.env.PGHOST !== expected.host || process.env.PGDATABASE !== expected.database) throw new Error("fixture target is not the disposable CI database");
   if (process.env.DATABASE_URL) throw new Error("fixture bootstrap must not inherit DATABASE_URL");
+  if (cleanup && process.env.PGBOOTSTRAP_USER !== "postgres") throw new Error("fixture cleanup requires the disposable bootstrap owner");
 }
 
 function pool() {
@@ -36,18 +37,29 @@ async function assertFixtureRow(client, label, query, values, expected) {
 }
 
 async function main() {
-  guard();
-  const db = pool();
   const cleanup = process.argv.includes("--cleanup");
+  guard(cleanup);
+  const db = pool();
   const client = await db.connect();
   try {
     await client.query("BEGIN");
     if (cleanup) {
+      const fixtureOrganizationIds = orgs.map((org) => org.id);
+      const residual = await client.query(
+        "SELECT count(*)::int AS count FROM lead_intake_records WHERE NOT (organization_id = ANY($1::text[]))",
+        [fixtureOrganizationIds],
+      );
+      if (Number(residual.rows[0]?.count ?? 0) !== 0) {
+        throw new Error("Refusing disposable lead-intake teardown with non-fixture evidence");
+      }
+      // Lead-intake evidence is intentionally immutable and rejects DELETE. This
+      // guarded TRUNCATE is limited to the verified disposable database and the
+      // bootstrap owner; it preserves the production trigger and role policy.
+      await client.query("TRUNCATE TABLE lead_intake_records");
       for (const org of orgs) {
         await client.query("DELETE FROM transaction_outbox_delivery_attempts WHERE organization_id=$1", [org.id]);
         await client.query("DELETE FROM transaction_outbox WHERE organization_id=$1", [org.id]);
         await client.query("DELETE FROM transaction_receipts WHERE organization_id=$1", [org.id]);
-        await client.query("DELETE FROM lead_intake_records WHERE organization_id=$1", [org.id]);
         await client.query("DELETE FROM notifications WHERE organization_id=$1", [org.id]);
         await client.query("DELETE FROM audit_logs WHERE organization_id=$1", [org.id]);
         await client.query("DELETE FROM lead_status_events WHERE organization_id=$1", [org.id]);

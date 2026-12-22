@@ -1,9 +1,13 @@
+import { createHash } from "node:crypto";
 import type { Pool } from "pg";
 import { HandoffIntegrityError, type DealDelivery, type DeliveryEvent, type DeliveryProvider, type DeliverySession, type TradeAppraisal, type TradeEvent, type TradeProvider, type TradeSession } from "@/lib/application/deals";
+import { MASTERMIND_PROVIDER_ID, MASTERMIND_SOLD_ENROLLMENT_EVENT, mastermindEnrollmentIdempotencyKey } from "@/lib/application/integrations/connector-platform";
 import { generateEntityId } from "@/lib/core/identifiers";
 import type { OrganizationScope, RequestContext } from "@/lib/platform/data";
 import type { SqlExecutor } from "@/lib/server/data";
 import { withTenantDatabaseContext } from "@/lib/server/database";
+import { appendOutboxEvent } from "@/lib/server/database/transaction-outbox";
+import { createReceipt } from "@/lib/server/database/transaction-receipts";
 
 export class PostgresTradeProvider implements TradeProvider { constructor(private readonly pool: Pool, private readonly context: { userId: string; organizationId: string }) {} transaction<Result>(operation: (session: TradeSession) => Promise<Result>) { return withTenantDatabaseContext(this.pool, this.context, (client) => operation(new TradeDb(client as unknown as SqlExecutor))); } }
 export class PostgresDeliveryProvider implements DeliveryProvider { constructor(private readonly pool: Pool, private readonly context: { userId: string; organizationId: string }) {} transaction<Result>(operation: (session: DeliverySession) => Promise<Result>) { return withTenantDatabaseContext(this.pool, this.context, (client) => operation(new DeliveryDb(client as unknown as SqlExecutor))); } }
@@ -46,6 +50,58 @@ class DeliveryDb implements DeliverySession {
   async findTransition(scope: OrganizationScope,key:string){const result=await this.db.query<DeliveryRow & {event_id:string;from_status:DeliveryEventRow["from_status"];to_status:DeliveryEventRow["to_status"];reason:string|null;occurred_at:Date;event_key:string}>(`SELECT d.*,e.id AS event_id,e.from_status,e.to_status,e.reason,e.occurred_at,e.idempotency_key AS event_key FROM deal_delivery_status_events e JOIN deal_deliveries d ON d.organization_id=e.organization_id AND d.id=e.delivery_id WHERE e.organization_id=$1 AND e.idempotency_key=$2 LIMIT 1`,[scope.organizationId,key]);const row=result.rows[0];return row?{delivery:delivery(row),event:deliveryEvent({id:row.event_id,organization_id:row.organization_id,delivery_id:row.id,from_status:row.from_status,to_status:row.to_status,reason:row.reason,occurred_at:row.occurred_at,idempotency_key:row.event_key})}:null;}
   async getForUpdate(scope:OrganizationScope,id:string){const result=await this.db.query<DeliveryRow & {deal_status:import("@/lib/application/deals").DealStatus}>(`SELECT d.*,deal.status AS deal_status FROM deal_deliveries d JOIN deals deal ON deal.organization_id=d.organization_id AND deal.id=d.deal_id WHERE d.organization_id=$1 AND d.id=$2 FOR UPDATE OF d`,[scope.organizationId,id]);const row=result.rows[0];return row?{delivery:delivery(row),dealStatus:row.deal_status,locationId:row.location_id}:null;}
   async transition(context:RequestContext,item:DealDelivery,event:DeliveryEvent){const update=await this.db.query<{id:string}>("UPDATE deal_deliveries SET status=$3,completed_at=$4,updated_by=$5,updated_at=now() WHERE organization_id=$1 AND id=$2 AND status=$6 RETURNING id",[item.organizationId,item.id,item.status,item.completedAt??null,context.actorId,event.fromStatus]);if(!update.rows[0])throw new HandoffIntegrityError("Concurrent delivery transition was rejected.");await insertDeliveryEvent(this.db,context,event);await audit(this.db,context,event.reason?.startsWith("Early completion override:")?"delivery.completed_early":"delivery.status_changed","deal_delivery",item.id);return item;}
+  async enqueueSoldCustomerEnrollment(context:RequestContext,delivery:DealDelivery){
+    if (delivery.status !== "completed") return;
+    const resolved = await this.db.query<{ customer_id:string; location_id:string }>(
+      `SELECT deals.customer_id, deliveries.location_id
+         FROM deal_deliveries deliveries
+         JOIN deals ON deals.organization_id=deliveries.organization_id AND deals.id=deliveries.deal_id
+        WHERE deliveries.organization_id=$1 AND deliveries.id=$2 LIMIT 1`,
+      [delivery.organizationId, delivery.id],
+    );
+    const row = resolved.rows[0];
+    if (!row) throw new HandoffIntegrityError("Completed delivery is missing its customer ownership context.");
+    const ownershipVersion = delivery.completedAt ?? "completed";
+    const idempotencyKey = mastermindEnrollmentIdempotencyKey({ organizationId: delivery.organizationId, customerId: row.customer_id, ownershipVersion });
+    const payload = {
+      provider: MASTERMIND_PROVIDER_ID,
+      customerId: row.customer_id,
+      deliveryId: delivery.id,
+      organizationId: delivery.organizationId,
+      locationId: row.location_id,
+      ownershipVersion,
+    };
+    const requestFingerprint = `sha256:${createHash("sha256").update(JSON.stringify({ version: 1, event: MASTERMIND_SOLD_ENROLLMENT_EVENT, payload })).digest("hex")}`;
+    const receiptId = `rcpt_${delivery.id}_mastermind`;
+    await createReceipt(this.db, {
+      receiptId,
+      organizationId: delivery.organizationId,
+      locationId: row.location_id,
+      operationId: `delivery-mastermind-enrollment:${delivery.id}`,
+      operationType: MASTERMIND_SOLD_ENROLLMENT_EVENT,
+      schemaVersion: 1,
+      idempotencyKey,
+      requestFingerprint,
+      actorUserId: context.actorId,
+      authorizationProvenance: { actorUserId: context.actorId, organizationId: delivery.organizationId, locationId: row.location_id, capability: "deal.update", provider: MASTERMIND_PROVIDER_ID },
+      entityType: "customer_mastermind_enrollment",
+      entityId: row.customer_id,
+      outcome: "committed",
+      committedEvidence: { source: "delivery.completed", deliveryId: delivery.id },
+    });
+    const outbox = await appendOutboxEvent(this.db, {
+      eventId: `evt_${delivery.id}_mastermind`,
+      organizationId: delivery.organizationId,
+      receiptId,
+      aggregateType: "customer",
+      aggregateId: row.customer_id,
+      eventType: MASTERMIND_SOLD_ENROLLMENT_EVENT,
+      schemaVersion: 1,
+      idempotencyKey,
+      payload,
+    });
+    if (!outbox) throw new HandoffIntegrityError("Sold-customer enrollment outbox intent was not persisted.");
+  }
 }
 function trade(r:TradeRow):TradeAppraisal{return{id:r.id,organizationId:r.organization_id,...(r.location_id?{locationId:r.location_id}:{}),dealId:r.deal_id,vehicleId:r.vehicle_id,version:r.version,status:r.status,allowanceCents:r.allowance_cents,payoffCents:r.payoff_cents,equityCents:r.equity_cents,...(r.odometer_miles!==null?{odometerMiles:r.odometer_miles}:{}),...(r.condition_notes?{conditionNotes:r.condition_notes}:{}),...(r.lienholder?{lienholder:r.lienholder}:{}),...(r.expires_at?{expiresAt:r.expires_at.toISOString()}:{}),...(r.acquired_inventory_unit_id?{acquiredInventoryUnitId:r.acquired_inventory_unit_id}:{}),idempotencyKey:r.idempotency_key};}
 function tradeEvent(r:TradeEventRow):TradeEvent{return{id:r.id,organizationId:r.organization_id,appraisalId:r.appraisal_id,...(r.from_status?{fromStatus:r.from_status}:{}),toStatus:r.to_status,...(r.reason?{reason:r.reason}:{}),occurredAt:r.occurred_at.toISOString(),idempotencyKey:r.idempotency_key};}

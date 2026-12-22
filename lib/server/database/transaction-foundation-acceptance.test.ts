@@ -55,6 +55,13 @@ describe("transaction foundation offline acceptance", () => {
     expect(snapshot.prevId).toBe("078ad7fd-a57e-4736-bf2c-0195b704ac83");
     expect(journal.entries.at(-1)).toEqual({ idx: 76, version: "7", when: expect.any(Number), tag: "0076_notification_recipient_authorization", breakpoints: true });
   });
+  it("uses guarded disposable teardown for immutable lead-intake evidence", () => {
+    const fixtures = readFileSync(resolve(process.cwd(), "scripts/postgres-runtime-fixtures.mjs"), "utf8");
+    expect(fixtures).toContain("TRUNCATE TABLE lead_intake_records");
+    expect(fixtures).toContain("fixture cleanup requires the disposable bootstrap owner");
+    expect(fixtures).toContain("Refusing disposable lead-intake teardown with non-fixture evidence");
+    expect(fixtures).not.toContain("DELETE FROM lead_intake_records");
+  });
 
   it("keeps diagnostic failure from skipping mandatory transport and outbox suites", () => {
     const workflow = readFileSync(resolve(process.cwd(), ".github/workflows/postgres-integration.yml"), "utf8");

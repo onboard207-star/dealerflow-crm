@@ -336,7 +336,15 @@ describe("Batch 09C real application transport fault acceptance", () => {
 
     await expect(service.intake(request)).rejects.toBeInstanceOf(TransactionCommitUnknownError);
     expect(lastFaultPool?.releaseReasons[0]).toBeInstanceOf(TransactionCommitUnknownError);
-    expect(lastFaultPool?.witnesses[0]).toEqual({ mode: "suppress-commit-ack", commitSent: true, serverCommitConfirmed: true, acknowledgementDelivered: false });
+    expect(lastFaultPool?.witnesses[0]).toEqual({
+      mode: "suppress-commit-ack",
+      commitSent: true,
+      serverCommitConfirmed: true,
+      acknowledgementDelivered: false,
+      operationFailureInjected: false,
+      rollbackAttempted: false,
+      rollbackConfirmed: false,
+    });
     const committed = await waitForDurableCount(key, (counts) => counts.receipts === 1);
     expect(committed?.customers).toBe(1);
     expect(committed?.leads).toBe(1);
